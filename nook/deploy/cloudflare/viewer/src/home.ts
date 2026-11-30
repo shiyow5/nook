@@ -1,13 +1,25 @@
 // メイン画面(ホーム、#56)。その日の全タブを見渡し、詳細画面(/read)へ移る入り口にする。
 // レイアウトは Design キャンバスの「メイン画面(ホーム)」に合わせている。
 import { displayLabel, TAB_GROUP_ORDER, type TabGroup, tabMeta, type ViewerPage } from "./content";
-import { ICON_URL, icon } from "./icons";
+import {
+  articleKey,
+  DIGEST_PERIOD_LABEL,
+  DIGEST_PICKS,
+  type Digest,
+  type DigestNote,
+  type DigestStatus,
+  readingMinutes,
+} from "./digest";
+import { ICON_URL, icon, iconButtonAttributes } from "./icons";
+import { matchesWord, type Preferences } from "./preferences";
 import { homePath, readPath, renderMenu } from "./menu";
 import { formatDayLabel, formatShortDayLabel, serializeStateForScript } from "./page";
 import { decodeEntities, escapeHtml, type RenderedArticle, thumbnailHtml } from "./render";
 
 /** タブのカードに並べる記事の数。 */
 const TAB_CARD_ITEMS = 3;
+/** 同じ話題のカードに最初から並べる記事の数。残りは「ほか n 本」に畳む。 */
+const STORY_ITEMS = 4;
 const LEAD_MAX_CHARS = 120;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
@@ -21,7 +33,22 @@ export type HomeArticle = {
   href: string;
 };
 
-export type HomePick = HomeArticle & { group: TabGroup; lead: string };
+/** カードに出す 1 本(#86)。一言要約・読む時間・既読・興味・隠す話題の印つき。 */
+export type HomeCard = HomeArticle & {
+  group: TabGroup;
+  lead: string;
+  note: DigestNote | null;
+  minutes: number;
+  read: boolean;
+  interest: boolean;
+  muted: boolean;
+};
+
+export type HomePick = HomeCard & { reason: string | null };
+
+export type HomeStory = { title: string; summary: string; items: HomeCard[] };
+
+export type HomeDeepDive = HomeCard & { reason: string; practiceHref: string; practiced: boolean };
 
 export type HomeTab = {
   appName: string;
@@ -29,7 +56,10 @@ export type HomeTab = {
   group: TabGroup;
   description: string;
   articleCount: number;
-  items: HomeArticle[];
+  /** カードに出す記事(興味のある記事を先に、隠す話題を除いて先頭から)。 */
+  items: HomeCard[];
+  /** 隠した記事(「隠した記事を表示」で出す)。 */
+  mutedItems: HomeCard[];
   href: string;
 };
 
@@ -40,8 +70,14 @@ export type HomeData = {
   activeTabCount: number;
   /** その日の Markdown のうち、いちばん新しい保存時刻(日本時間の HH:MM)。なければ null。 */
   updatedAt: string | null;
+  digestStatus: DigestStatus;
+  /** まとめがあれば AI が選んだ今週の 5 本、なければ従来の「まず読む 3 本」。 */
   picks: HomePick[];
+  picksFromDigest: boolean;
+  deepDive: HomeDeepDive | null;
+  stories: HomeStory[];
   tabs: HomeTab[];
+  mutedCount: number;
   /** ホームの検索窓で絞り込む、その日の全記事。 */
   articles: HomeArticle[];
 };
@@ -79,45 +115,118 @@ function latestUpdate(values: (string | null)[]): string | null {
   return new Date(Math.max(...times) + JST_OFFSET_MS).toISOString().slice(11, 16);
 }
 
+export type HomeContext = {
+  digest: Digest | null;
+  digestStatus: DigestStatus;
+  viewed: Set<string>;
+  preferences: Preferences;
+  /** 今週の深掘りの記事で演習に取り組んだ回数。 */
+  deepDivePractice: number;
+};
+
+const EMPTY_CONTEXT: HomeContext = {
+  digest: null,
+  digestStatus: "unavailable",
+  viewed: new Set(),
+  preferences: { interest: [], mute: [] },
+  deepDivePractice: 0,
+};
+
+export function practicePath(href: string): string {
+  return `${href}&panel=practice`;
+}
+
 /**
- * 「まず読む」は国内・海外・論文から 1 本ずつ選ぶ。各分類で記事のある最初のタブ(VIEWER_SERVICES の順)の、
- * 先頭の記事を使う。collector が書き出した順のまま使い、LLM には選ばせない(費用と待ち時間を増やさないため)。
+ * ホームのデータを組み立てる。まとめ(#86)があれば今週の 5 本・深掘り・同じ話題を出す。
+ * まとめが無いときの「まず読む」は国内・海外・論文から 1 本ずつ、各分類で記事のある最初のタブの先頭の記事を使う。
  */
-export function buildHomeData(page: ViewerPage, today: string): HomeData {
+export function buildHomeData(page: ViewerPage, today: string, context: HomeContext = EMPTY_CONTEXT): HomeData {
   const day = page.date;
+  const { digest, preferences } = context;
+  const cards = new Map<string, HomeCard>();
+  for (const appName of page.appNames) {
+    for (const article of page.articles[appName] ?? []) {
+      const key = articleKey(appName, article.articleId);
+      const note = digest?.notes[key] ?? null;
+      const probe = { title: article.title, gist: note?.gist, tags: note?.tags };
+      cards.set(key, {
+        ...toHomeArticle(appName, article, day, today),
+        group: tabMeta(appName).group,
+        lead: leadText(article.html),
+        note,
+        minutes: readingMinutes(article.html),
+        read: context.viewed.has(key),
+        interest: preferences.interest.some((word) => matchesWord(probe, word)),
+        muted: preferences.mute.some((word) => matchesWord(probe, word)),
+      });
+    }
+  }
+  const cardsOf = (keys: string[]) => keys.map((key) => cards.get(key)).filter((card): card is HomeCard => !!card);
+
   const tabs = page.appNames.map((appName): HomeTab => {
-    const articles = page.articles[appName] ?? [];
+    const all = cardsOf((page.articles[appName] ?? []).map((article) => articleKey(appName, article.articleId)));
+    const visible = [...all.filter((card) => !card.muted && card.interest), ...all.filter((card) => !card.muted && !card.interest)];
     return {
       appName,
       label: displayLabel(appName),
       ...tabMeta(appName),
-      articleCount: articles.length,
-      items: articles.slice(0, TAB_CARD_ITEMS).map((article) => toHomeArticle(appName, article, day, today)),
+      articleCount: all.length,
+      items: visible.slice(0, TAB_CARD_ITEMS),
+      mutedItems: all.filter((card) => card.muted).slice(0, TAB_CARD_ITEMS),
       href: readPath(appName, day, today),
     };
   });
-  const picks = TAB_GROUP_ORDER.flatMap((group): HomePick[] => {
-    const appName = page.appNames.find(
-      (name) => tabMeta(name).group === group && (page.articles[name]?.length ?? 0) > 0,
-    );
-    const article = appName ? page.articles[appName][0] : undefined;
-    if (!appName || !article) {
-      return [];
-    }
-    return [{ ...toHomeArticle(appName, article, day, today), group, lead: leadText(article.html) }];
-  });
+
+  const digestPicks = digest
+    ? digest.picks.flatMap((pick): HomePick[] => {
+        const card = cards.get(pick.key);
+        return card ? [{ ...card, reason: pick.reason }] : [];
+      })
+    : [];
+  const picks = digestPicks.length > 0 ? digestPicks.slice(0, DIGEST_PICKS) : fallbackPicks(page, cards);
+  const deepCard = digest?.deepDive ? cards.get(digest.deepDive.key) : undefined;
+  const deepDive =
+    deepCard && digest?.deepDive
+      ? {
+          ...deepCard,
+          reason: digest.deepDive.reason,
+          practiceHref: practicePath(deepCard.href),
+          practiced: context.deepDivePractice > 0,
+        }
+      : null;
+  const stories = (digest?.stories ?? [])
+    .map((story) => ({ title: story.title, summary: story.summary, items: cardsOf(story.keys) }))
+    .filter((story) => story.items.length >= 2);
+
   return {
     date: day,
     today,
     totalArticles: tabs.reduce((sum, tab) => sum + tab.articleCount, 0),
     activeTabCount: tabs.filter((tab) => tab.articleCount > 0).length,
     updatedAt: latestUpdate(page.appNames.map((name) => page.markdownUpdatedAt[name] ?? null)),
+    digestStatus: context.digestStatus,
     picks,
+    picksFromDigest: digestPicks.length > 0,
+    deepDive,
+    stories,
     tabs: orderTabCards(tabs),
+    mutedCount: [...cards.values()].filter((card) => card.muted).length,
     articles: page.appNames.flatMap((appName) =>
       (page.articles[appName] ?? []).map((article) => toHomeArticle(appName, article, day, today)),
     ),
   };
+}
+
+/** まとめが無いときの「まず読む」。LLM を使わず、国内・海外・論文から 1 本ずつ選ぶ。 */
+function fallbackPicks(page: ViewerPage, cards: Map<string, HomeCard>): HomePick[] {
+  return TAB_GROUP_ORDER.flatMap((group): HomePick[] => {
+    const appName = page.appNames.find(
+      (name) => tabMeta(name).group === group && (page.articles[name]?.length ?? 0) > 0,
+    );
+    const article = appName ? page.articles[appName][0] : undefined;
+    const card = appName && article ? cards.get(articleKey(appName, article.articleId)) : undefined;
+    return card ? [{ ...card, reason: null }] : [];
+  });
 }
 
 /** タブのカードは 国内・海外・論文 の順に並べ、記事のないタブは後ろに回す。 */
@@ -133,6 +242,8 @@ export function homeToState(data: HomeData) {
   return {
     date: data.date,
     today: data.today,
+    digest_status: data.digestStatus,
+    period_label: DIGEST_PERIOD_LABEL,
     articles: data.articles.map((article) => ({
       app_name: article.appName,
       label: article.label,
@@ -203,16 +314,23 @@ export function renderHomeBody(data: HomeData): string {
       <ol id="search-list" class="home-list"></ol>
     </section>
 
-    <div id="home-sections">
-${renderPicks(data.picks)}
+    <div id="home-sections" data-digest-status="${escapeHtml(data.digestStatus)}">
+${renderDigestNotice(data)}
+${renderPicks(data)}
+${renderDeepDive(data.deepDive)}
+${renderStories(data.stories)}
     <section class="home-section" aria-labelledby="tabs-title">
-      <div class="home-section-head">
-        <h2 id="tabs-title">タブごとの新着</h2>
-        <span class="home-section-note">カードを押すと、そのタブの一覧と本文の画面に移ります</span>
-      </div>
-      <div class="tab-cards">
+      <details id="more-tabs" class="more-tabs"${data.picksFromDigest ? "" : " open"}>
+        <summary class="more-tabs-summary">
+          <span id="tabs-title" class="more-tabs-title">もっと見る</span>
+          <span class="home-section-note">タブごとの記事。興味のある語を含む記事を先に出します</span>
+          ${icon("chevronRight", 18)}
+        </summary>
+        <div class="tab-cards">
 ${data.tabs.map(renderTabCard).join("\n")}
-      </div>
+        </div>
+      </details>
+${renderMutedToggle(data.mutedCount)}
     </section>
     </div>
   </main>
@@ -225,37 +343,171 @@ ${renderMenu({ tabs: tabInfos, page: "home", day: date, today })}
 `;
 }
 
+/** 総本数は大きく出さない(#86)。量の多さが読む気をそぐため、更新時刻だけを出す。 */
 function renderSummaryMeta(data: HomeData): string {
   if (data.totalArticles === 0) {
     return "この日の記事はまだありません。";
   }
-  const updated = data.updatedAt ? ` · 最終更新 ${data.updatedAt}` : "";
-  return escapeHtml(`${data.activeTabCount} つのタブで ${data.totalArticles} 本${updated}`);
+  return data.updatedAt ? escapeHtml(`最終更新 ${data.updatedAt}`) : "";
 }
 
-function renderPicks(picks: HomePick[]): string {
+function renderDigestNotice(data: HomeData): string {
+  if (data.digestStatus !== "pending") {
+    return "";
+  }
+  return `    <p id="digest-pending" class="digest-pending" role="status">${DIGEST_PERIOD_LABEL}のまとめを作っています。できたら自動で表示します。</p>`;
+}
+
+function minutesLabel(card: HomeCard): string {
+  return `約 ${card.minutes} 分`;
+}
+
+function cardAttributes(card: HomeCard, className: string): string {
+  const classes = [className, card.read ? "is-read" : "", card.muted ? "is-muted" : "", card.interest ? "is-interest" : ""]
+    .filter(Boolean)
+    .join(" ");
+  const tags = card.note?.tags ?? [];
+  return `class="${classes}" data-key="${escapeHtml(articleKey(card.appName, card.articleId))}" data-tags="${escapeHtml(JSON.stringify(tags))}"`;
+}
+
+/** 「興味なし」のボタン。話題(先頭のタグ)ごと隠す。タグが無い記事には出さない。 */
+function muteButton(card: HomeCard): string {
+  const tag = card.note?.tags[0];
+  if (!tag) {
+    return "";
+  }
+  return `<button class="icon-button is-small mute-button" type="button" data-tag="${escapeHtml(tag)}" ${iconButtonAttributes(`興味なし(「${tag}」の話題を隠す)`)}>${icon("eyeOff", 16)}</button>`;
+}
+
+function readBadge(card: HomeCard): string {
+  return card.read ? `<span class="read-badge">${icon("check", 14)}読んだ</span>` : "";
+}
+
+function interestBadge(card: HomeCard): string {
+  return card.interest ? '<span class="interest-badge">興味</span>' : "";
+}
+
+function renderPicks(data: HomeData): string {
+  const { picks } = data;
   if (picks.length === 0) {
     return "";
   }
+  const title = data.picksFromDigest ? `${DIGEST_PERIOD_LABEL}の ${picks.length} 本` : `まず読む ${picks.length} 本`;
+  const note = data.picksFromDigest ? "AI が全タブから選んだ、読み切れる量の記事です" : "国内・海外・論文から 1 本ずつ";
   const cards = picks
-    .map(
-      (pick) => `        <a class="pick-card" href="${escapeHtml(pick.href)}">
-${pick.image ? `          <span class="pick-image">${thumbnailHtml(pick.image, "pick-thumb")}</span>\n` : ""}          <span class="pick-meta"><span class="pick-tab">${escapeHtml(pick.label)}</span><span class="pick-source">${escapeHtml(pick.source ?? "")}</span></span>
-          <span class="pick-title">${escapeHtml(pick.title)}</span>
-          <span class="pick-lead">${escapeHtml(pick.lead)}</span>
-          <span class="pick-foot"><span class="pick-read">読む →</span><span class="pick-badge">用語と理解度チェックつき</span></span>
-        </a>`,
-    )
+    .map((pick) => {
+      // 一言要約があれば結論(一言)を先に大きく、題名を小さく出す。無ければ従来どおり題名と本文の冒頭
+      const headline = pick.note?.gist
+        ? `            <span class="pick-gist">${escapeHtml(pick.note.gist)}</span>
+            <span class="pick-title">${escapeHtml(pick.title)}</span>`
+        : `            <span class="pick-title">${escapeHtml(pick.title)}</span>
+            <span class="pick-lead">${escapeHtml(pick.lead)}</span>`;
+      const why = pick.reason ?? pick.note?.why ?? null;
+      return `        <article ${cardAttributes(pick, "pick-card")}>
+          <a class="pick-link" href="${escapeHtml(pick.href)}">
+${pick.image ? `            <span class="pick-image">${thumbnailHtml(pick.image, "pick-thumb")}</span>\n` : ""}            <span class="pick-meta"><span class="pick-tab">${escapeHtml(pick.label)}</span><span class="pick-source">${escapeHtml(pick.source ?? "")}</span><span class="pick-minutes">${minutesLabel(pick)}</span></span>
+${headline}
+${why ? `            <span class="pick-why"><span class="why-label">なぜ読む</span>${escapeHtml(why)}</span>\n` : ""}          </a>
+          <div class="pick-foot">${readBadge(pick)}${interestBadge(pick)}<span class="pick-spacer"></span>${muteButton(pick)}</div>
+        </article>`;
+    })
     .join("\n");
+  const readCount = picks.filter((pick) => pick.read).length;
+  const progress = data.picksFromDigest
+    ? `
+      <div id="picks-progress" class="picks-progress" data-done="${readCount === picks.length ? "true" : "false"}">
+        <span id="picks-progress-text">${progressText(readCount, picks.length)}</span>
+        <span class="progress-track" aria-hidden="true"><span id="picks-progress-bar" class="progress-bar" style="width: ${Math.round((readCount / picks.length) * 100)}%"></span></span>
+      </div>`
+    : "";
   return `    <section class="home-section" aria-labelledby="picks-title">
       <div class="home-section-head">
-        <h2 id="picks-title">まず読む ${picks.length} 本</h2>
-        <span class="home-section-note">国内・海外・論文から 1 本ずつ</span>
-      </div>
+        <h2 id="picks-title">${escapeHtml(title)}</h2>
+        <span class="home-section-note">${escapeHtml(note)}</span>
+      </div>${progress}
       <div class="pick-cards">
 ${cards}
       </div>
     </section>`;
+}
+
+export function progressText(read: number, total: number): string {
+  return read >= total ? `${total} 本とも読みました。${DIGEST_PERIOD_LABEL}はここまでで十分です` : `${total} 本中 ${read} 本を読みました`;
+}
+
+function renderDeepDive(deep: HomeDeepDive | null): string {
+  if (!deep) {
+    return "";
+  }
+  const status = deep.practiced
+    ? `<span class="deep-status is-done">${icon("check", 14)}演習に取り組みました</span>`
+    : '<span class="deep-status">まだ取り組んでいません</span>';
+  return `    <section class="home-section" aria-labelledby="deep-title">
+      <div class="home-section-head">
+        <h2 id="deep-title">${DIGEST_PERIOD_LABEL}の深掘り</h2>
+        <span class="home-section-note">1 本を、演習とケーススタディで自分の言葉にします</span>
+      </div>
+      <article ${cardAttributes(deep, "deep-card")}>
+        <span class="deep-icon">${icon("target", 22)}</span>
+        <div class="deep-body">
+          <span class="pick-meta"><span class="pick-tab">${escapeHtml(deep.label)}</span><span class="pick-source">${escapeHtml(deep.source ?? "")}</span><span class="pick-minutes">${minutesLabel(deep)}</span></span>
+          <a class="deep-title" href="${escapeHtml(deep.href)}">${escapeHtml(deep.title)}</a>
+          <p class="deep-reason">${escapeHtml(deep.reason)}</p>
+          <div class="deep-actions">
+            <a class="text-button" href="${escapeHtml(deep.href)}">記事を読む</a>
+            <a class="accent-solid-button" href="${escapeHtml(deep.practiceHref)}">${icon("pencil", 16)}演習に進む</a>
+            ${status}
+          </div>
+        </div>
+      </article>
+    </section>`;
+}
+
+function storyItem(item: HomeCard): string {
+  const meta = escapeHtml([item.label, item.source].filter(Boolean).join(" · "));
+  return `<li ${cardAttributes(item, "story-item")}><a href="${escapeHtml(item.href)}"><span class="row-source">${meta}</span><span class="row-title">${escapeHtml(item.title)}</span></a></li>`;
+}
+
+function renderStories(stories: HomeStory[]): string {
+  if (stories.length === 0) {
+    return "";
+  }
+  const cards = stories
+    .map(
+      (story) => `        <article class="story-card">
+          <div class="story-head">${icon("layers", 18)}<h3>${escapeHtml(story.title)}</h3><span class="story-count">${story.items.length} 本</span></div>
+          <p class="story-summary">${escapeHtml(story.summary)}</p>
+          <ol class="story-list">
+${story.items
+  .slice(0, STORY_ITEMS)
+  .map((item) => `            ${storyItem(item)}`)
+  .join("\n")}
+          </ol>
+${story.items.length > STORY_ITEMS ? `          <details class="story-more"><summary>ほか ${story.items.length - STORY_ITEMS} 本</summary><ol class="story-list">${story.items.slice(STORY_ITEMS).map(storyItem).join("")}</ol></details>\n` : ""}        </article>`,
+    )
+    .join("\n");
+  return `    <section class="home-section" aria-labelledby="stories-title">
+      <div class="home-section-head">
+        <h2 id="stories-title">同じ話題のまとめ</h2>
+        <span class="home-section-note">いくつものタブが取り上げた話題です</span>
+      </div>
+      <div class="story-cards">
+${cards}
+      </div>
+    </section>`;
+}
+
+function renderMutedToggle(count: number): string {
+  return `      <p id="muted-note" class="muted-note"${count ? "" : " hidden"}>
+        <span id="muted-text">興味なしにした話題の ${count} 本を隠しています。</span>
+        <button id="muted-toggle" class="text-button" type="button" aria-pressed="false">表示する</button>
+        <a class="text-button" href="/settings#preferences">設定で戻す</a>
+      </p>`;
+}
+
+function renderTabRow(item: HomeCard): string {
+  const gist = item.note?.gist ? `<span class="row-gist">${escapeHtml(item.note.gist)}</span>` : "";
+  return `            <li ${cardAttributes(item, "tab-row")}><a href="${escapeHtml(item.href)}"><span class="row-text"><span class="row-source">${escapeHtml(item.source ?? "")}<span class="row-minutes">${minutesLabel(item)}</span>${interestBadge(item)}</span><span class="row-title">${escapeHtml(item.title)}</span>${gist}</span>${thumbnailHtml(item.image, "row-thumb")}</a>${muteButton(item)}</li>`;
 }
 
 function renderTabCard(tab: HomeTab): string {
@@ -263,14 +515,9 @@ function renderTabCard(tab: HomeTab): string {
     tab.articleCount === 0
       ? '          <p class="tab-card-empty">この日は新しい記事がありません。</p>'
       : `          <ol class="tab-card-list">
-${tab.items
-  .map(
-    (item) =>
-      `            <li><a href="${escapeHtml(item.href)}"><span class="row-text"><span class="row-source">${escapeHtml(item.source ?? "")}</span><span class="row-title">${escapeHtml(item.title)}</span></span>${thumbnailHtml(item.image, "row-thumb")}</a></li>`,
-  )
-  .join("\n")}
+${[...tab.items, ...tab.mutedItems].map(renderTabRow).join("\n")}
           </ol>
-          <a class="tab-card-more" href="${escapeHtml(tab.href)}">${escapeHtml(tab.label)} の ${tab.articleCount} 本をすべて見る</a>`;
+          <a class="tab-card-more" href="${escapeHtml(tab.href)}">${escapeHtml(tab.label)}をすべて見る</a>`;
   return `        <article class="tab-card" data-app-name="${escapeHtml(tab.appName)}">
           <div class="tab-card-head">
             <div class="tab-card-name">
@@ -278,7 +525,6 @@ ${tab.items
               <h3><a href="${escapeHtml(tab.href)}">${escapeHtml(tab.label)}</a></h3>
               <span class="tab-card-desc">${escapeHtml(tab.description)}</span>
             </div>
-            <span class="tab-card-count${tab.articleCount === 0 ? " is-empty" : ""}">${tab.articleCount} 本</span>
           </div>
 ${body}
         </article>`;

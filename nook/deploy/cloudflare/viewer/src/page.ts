@@ -2,6 +2,7 @@
 // 最初のタブの記事一覧と 1 本目の記事はサーバー側で描画し、残りは /static/app.js が受け持つ。
 import type { InitialRender, ViewerPage } from "./content";
 import { pageToState } from "./content";
+import type { ArticleDigestNote } from "./homeContext";
 import type { RenderedArticle } from "./render";
 import { escapeHtml, thumbnailHtml } from "./render";
 import { ICON_URL, icon, iconButtonAttributes } from "./icons";
@@ -19,9 +20,14 @@ export function renderIndexBody(
   initial: InitialRender,
   today: string = page.date,
   favorites: Record<string, string[]> = {},
+  digestNotes: Record<string, Record<string, ArticleDigestNote>> = {},
 ): string {
   const currentTab = initial.tabs.find((tab) => tab.isActive) ?? null;
-  const state = { ...pageToState(page, { currentApp: initial.currentApp, today }), favorites };
+  const state = {
+    ...pageToState(page, { currentApp: initial.currentApp, today }),
+    favorites,
+    digest_notes: digestNotes,
+  };
   const firstSaved = (favorites[initial.currentApp ?? ""] ?? []).includes(initial.articles[0]?.articleId ?? "");
   return `  <header class="topbar">
     <button id="menu-button" class="icon-button" type="button" aria-label="メニューを開く" aria-expanded="false" aria-controls="tab-drawer">${icon("menu")}</button>
@@ -76,7 +82,7 @@ ${renderArticleList(initial.articles)}
     </div>
 
     <main id="reader" class="reader">
-${renderReader(initial.articles[0] ?? null, initial.articles.length, firstSaved)}
+${renderReader(initial.articles[0] ?? null, initial.articles.length, firstSaved, digestNotes[initial.currentApp ?? ""]?.[initial.articles[0]?.articleId ?? ""])}
     </main>
 
     <aside id="study-panel" class="study-panel" aria-labelledby="study-title" hidden>
@@ -226,7 +232,16 @@ export function favoriteButtonHtml(saved: boolean): string {
   return `<button id="favorite-button" class="icon-button favorite-button" type="button" aria-pressed="${saved}" ${iconButtonAttributes(saved ? "ブックマークから外す" : "ブックマークに保存")}>${icon("star", 18)}</button>`;
 }
 
-function renderReader(article: RenderedArticle | null, total: number, saved = false): string {
+/** 本文の上に出す「一言でいうと」「なぜ大事か」(#86)。結論を先に見せる。app.js の gistBox と同じ形。 */
+export function gistBoxHtml(note: ArticleDigestNote | undefined): string {
+  if (!note?.gist) {
+    return "";
+  }
+  const why = note.why ? `<p class="gist-why"><span class="why-label">なぜ大事</span>${escapeHtml(note.why)}</p>` : "";
+  return `<aside class="gist-box" aria-label="この記事の要点"><p class="gist-text"><span class="gist-label">一言でいうと</span>${escapeHtml(note.gist)}</p>${why}</aside>`;
+}
+
+function renderReader(article: RenderedArticle | null, total: number, saved = false, note?: ArticleDigestNote): string {
   if (article === null) {
     return '      <div id="reader-empty" class="empty-state reader-empty">表示できる記事がありません。日付やタブを変えてみてください。</div>';
   }
@@ -237,9 +252,10 @@ function renderReader(article: RenderedArticle | null, total: number, saved = fa
         <div class="article-meta">
           <span id="article-source" class="source-chip">${escapeHtml(article.source ?? "")}</span>
           <span id="article-position">1 / ${total}</span>
-        </div>
+${note ? `          <span class="article-minutes">約 ${note.minutes} 分</span>\n` : ""}        </div>
         <div class="article-actions">${link}${favoriteButtonHtml(saved)}<button id="study-open" class="accent-button" type="button">この記事で学ぶ</button></div>
-${article.image ? `        <figure class="article-hero">${thumbnailHtml(article.image, "hero-image")}</figure>\n` : ""}        <div id="article-body" class="article-body markdown-content">${article.html}</div>
+${article.image ? `        <figure class="article-hero">${thumbnailHtml(article.image, "hero-image")}</figure>\n` : ""}        ${gistBoxHtml(note)}
+        <div id="article-body" class="article-body markdown-content">${article.html}</div>
         <div class="article-pager">
           <button id="prev-article" class="icon-button" type="button" ${iconButtonAttributes("前の記事")} disabled>${icon("chevronLeft")}</button>
           <button id="next-article" class="icon-button is-primary" type="button" ${iconButtonAttributes("次の記事")}${total > 1 ? "" : " disabled"}>${icon("chevronRight")}</button>

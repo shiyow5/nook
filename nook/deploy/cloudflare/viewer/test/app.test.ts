@@ -412,7 +412,8 @@ describe("home screen (#56)", () => {
     expect(response.status).toBe(200);
     expect(html).toContain('<body class="home-page">');
     expect(html).toContain("11月20日(金)のまとめ");
-    expect(html).toContain("3 つのタブで 5 本");
+    // 総本数は大きく出さない(#86)
+    expect(html).not.toContain("つのタブで");
     const picks = [...html.matchAll(/<span class="pick-tab">([^<]+)<\/span>/g)].map((match) => match[1]);
     expect(picks).toEqual(["国内", "News", "arXiv"]);
     expect(html).toContain('<span class="pick-lead">国内の要約です。&amp; 続き</span>');
@@ -420,7 +421,7 @@ describe("home screen (#56)", () => {
     expect(html.match(/class="tab-card"/g)?.length).toBe(testEnv().VIEWER_SERVICES.split(",").length);
     expect(html).toContain("この日は新しい記事がありません。");
     expect(html).toMatch(/href="\/read\?tab=jp_tech_news&amp;date=2026-11-20&amp;article=[^"]+"/);
-    expect(html).toContain("国内 の 2 本をすべて見る");
+    expect(html).toContain("国内をすべて見る");
   });
 
   it("embeds every article of the day for the search box", async () => {
@@ -452,7 +453,7 @@ describe("home screen (#56)", () => {
 
     const html = await (await handleRequest(request("/"), testEnv(), deps)).text();
 
-    expect(html).toContain("1 つのタブで 2 本");
+    expect(html).toContain("<h2 id=\"picks-title\">まず読む 1 本</h2>");
     expect(html).toContain('href="/read?tab=tech_news"');
   });
 

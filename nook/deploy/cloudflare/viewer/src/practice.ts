@@ -304,3 +304,14 @@ ${args.answer}`,
     model_answer: requiredText(parsed?.model_answer, "model_answer", 4000),
   };
 }
+
+/** その記事で演習(添削かケーススタディ)に取り組んだ回数。今週の深掘り(#86)が済んだかどうかに使う。 */
+export async function countPracticeSessions(db: D1Database, app: string, day: string, articleId: string): Promise<number> {
+  const row = await db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM ai_sessions WHERE app = ? AND day = ? AND article_id = ? AND kind IN ('review', 'case_review')",
+    )
+    .bind(app, day, articleId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}

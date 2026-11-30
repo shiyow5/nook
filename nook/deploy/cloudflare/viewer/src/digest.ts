@@ -1,0 +1,372 @@
+// 週のまとめ(#86)。その日の全記事から「今週の 5 本」「同じ話題のまとめ」「今週の深掘り」と、
+// 記事ごとの「一言でいうと」「なぜ大事か」「タグ」を Gemini で作り、R2 に保存する。
+// 呼び出しは 1 回の収集につき、全体を見る 1 回とタブごとの 1 回ずつ。作ったものは作り直さない。
+import { UpstreamError } from "./chat";
+import { displayLabel, type ViewerPage } from "./content";
+import type { FetchFn } from "./env";
+import { leadText } from "./home";
+import { generateJson } from "./study";
+
+/** まとめの呼び名。収集を毎日に戻したら「今日」にする(収集を毎日に戻す Issue を参照)。 */
+export const DIGEST_PERIOD_LABEL = "今週";
+export const DIGEST_PICKS = 5;
+/** AI には多めに順位をつけさせ、1 つのタブから選ぶのは 2 本までにする(偏り防止)。 */
+const PICK_CANDIDATES = 10;
+const MAX_PICKS_PER_TAB = 2;
+const MAX_STORIES = 5;
+const MAX_TAGS = 3;
+const OVERVIEW_LEAD_CHARS = 160;
+const TAB_LEAD_CHARS = 600;
+/** 作っている最中の印。これより古い印は、途中で止まったものとみなして作り直す。 */
+const LOCK_TTL_MS = 3 * 60 * 1000;
+/** 日本語の文章を 1 分で読める字数の目安。 */
+const CHARS_PER_MINUTE = 500;
+
+export type DigestNote = { gist: string; why: string; tags: string[] };
+export type DigestPick = { key: string; reason: string };
+export type DigestStory = { title: string; summary: string; keys: string[] };
+export type Digest = {
+  version: 1;
+  day: string;
+  generatedAt: string;
+  /** まとめを作ったときの記事の一覧。記事が増えたら足りない分を作り直す。 */
+  keys: string[];
+  picks: DigestPick[];
+  deepDive: DigestPick | null;
+  stories: DigestStory[];
+  notes: Record<string, DigestNote>;
+};
+
+export type DigestStatus = "ready" | "pending" | "unavailable";
+
+export function articleKey(appName: string, articleId: string): string {
+  return `${appName}:${articleId}`;
+}
+
+export function splitArticleKey(key: string): { appName: string; articleId: string } {
+  const index = key.indexOf(":");
+  return { appName: key.slice(0, index), articleId: key.slice(index + 1) };
+}
+
+export function digestKey(day: string): string {
+  return `_state/digest/${day}.json`;
+}
+
+function lockKey(day: string): string {
+  return `_state/digest/${day}.lock`;
+}
+
+/** 本文の長さから読む時間(分)を出す。最低 1 分。 */
+export function readingMinutes(html: string): number {
+  const chars = html.replace(/<[^>]+>/g, "").replace(/\s+/g, "").length;
+  return Math.max(1, Math.round(chars / CHARS_PER_MINUTE));
+}
+
+type DigestItem = { key: string; appName: string; label: string; title: string; html: string };
+
+function digestItems(page: ViewerPage): DigestItem[] {
+  return page.appNames.flatMap((appName) =>
+    (page.articles[appName] ?? []).map((article) => ({
+      key: articleKey(appName, article.articleId),
+      appName,
+      label: displayLabel(appName),
+      title: article.title,
+      html: article.html,
+    })),
+  );
+}
+
+export async function readDigest(bucket: R2Bucket, day: string): Promise<Digest | null> {
+  const object = await bucket.get(digestKey(day));
+  if (!object) {
+    return null;
+  }
+  try {
+    const value = (await object.json()) as Digest;
+    return value && value.version === 1 && Array.isArray(value.keys) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** まとめに入っていない記事があるか(タブの再取得などで記事が増えたとき)。 */
+export function isDigestStale(digest: Digest, page: ViewerPage): boolean {
+  const known = new Set(digest.keys);
+  return digestItems(page).some((item) => !known.has(item.key));
+}
+
+const PICK_SCHEMA = {
+  type: "OBJECT",
+  properties: { id: { type: "STRING" }, reason: { type: "STRING" } },
+  required: ["id", "reason"],
+};
+
+const OVERVIEW_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    picks: { type: "ARRAY", items: PICK_SCHEMA },
+    deep_dive: PICK_SCHEMA,
+    stories: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          ids: { type: "ARRAY", items: { type: "STRING" } },
+          title: { type: "STRING" },
+          summary: { type: "STRING" },
+        },
+        required: ["ids", "title", "summary"],
+        propertyOrdering: ["ids", "title", "summary"],
+      },
+    },
+  },
+  required: ["picks", "deep_dive", "stories"],
+};
+
+const NOTES_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    articles: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          id: { type: "STRING" },
+          gist: { type: "STRING" },
+          why: { type: "STRING" },
+          tags: { type: "ARRAY", items: { type: "STRING" } },
+        },
+        required: ["id", "gist", "why", "tags"],
+      },
+    },
+  },
+  required: ["articles"],
+};
+
+export function buildOverviewPrompt(items: { id: string; label: string; title: string; lead: string }[]): string {
+  return `あなたはソフトウェアエンジニア向けの技術ニュースの編集者です。次の記事一覧から、日本語で次の 3 つを選んでください。
+
+- picks: ${DIGEST_PERIOD_LABEL}読むべき記事を、読むべき順に ${PICK_CANDIDATES} 本。影響の大きさ、新しさ、実務への役立ち方で選び、同じ話題から 2 本選ばないでください。丸かっこの中の分類(国内・News・Hacker News・GitHub など)はなるべく散らしてください。reason は「なぜ読むべきか」を 40 字以内で
+- deep_dive: 演習やケーススタディで深く学ぶのに向いた記事を 1 本。仕組みや設計の判断が書かれていて、自分で手を動かして確かめられるものを選んでください。reason は 60 字以内
+- stories: 別々の記事が同じ発表・出来事・話題を扱っているまとまりを、多いものから最大 ${MAX_STORIES} 個。ids には 2 本以上の記事を入れ、title は話題を 25 字以内、summary はまとめて何が起きたかを 80 字以内で書いてください。該当がなければ空の配列にしてください
+
+id は一覧の角かっこの中の値をそのまま使ってください。
+
+[記事一覧]
+${items.map((item) => `[${item.id}] (${item.label}) ${item.title} — ${item.lead}`).join("\n")}`;
+}
+
+export function buildNotesPrompt(label: string, items: { id: string; title: string; lead: string }[]): string {
+  return `次は技術ニュースの「${label}」に載った記事の要約です。記事ごとに、日本語で次を書いてください。
+
+- gist: 一言でいうと何の記事か。40 字以内で、結論を先に書く
+- why: エンジニアにとってなぜ大事か、何に役立つか。50 字以内。記事に書かれていないことは断定しない
+- tags: その記事の分野を表す短い一般的な語を 1〜${MAX_TAGS} 個。記事の中身から考え、中身と関係のない語は入れない。製品名や会社名ではなく、分野の名前(言語名、技術分野、業界など)にする。同じ意味の語は表記をそろえる
+
+id は角かっこの中の値をそのまま使い、すべての記事について書いてください。
+
+${items.map((item) => `[${item.id}] ${item.title}\n${item.lead}`).join("\n\n")}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function text(value: unknown, max: number): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
+}
+
+/** 順位の高い順に、1 つのタブから 2 本までを 5 本選ぶ。足りなければ残りから順に足す。 */
+function limitPerTab(ranked: DigestPick[]): DigestPick[] {
+  const counts = new Map<string, number>();
+  const chosen = ranked.filter((pick) => {
+    const tab = splitArticleKey(pick.key).appName;
+    const count = counts.get(tab) ?? 0;
+    if (count >= MAX_PICKS_PER_TAB) {
+      return false;
+    }
+    counts.set(tab, count + 1);
+    return true;
+  });
+  const rest = ranked.filter((pick) => !chosen.includes(pick));
+  return [...chosen, ...rest].slice(0, DIGEST_PICKS);
+}
+
+/** 全体を見る呼び出しの出力を検証する。知らない id や重複は捨てる。 */
+export function parseOverview(
+  value: unknown,
+  ids: Map<string, string>,
+): Pick<Digest, "picks" | "deepDive" | "stories"> {
+  if (!isRecord(value) || !Array.isArray(value.picks)) {
+    throw new UpstreamError("まとめの出力の形式が正しくありません");
+  }
+  const toPick = (raw: unknown, max: number): DigestPick | null => {
+    if (!isRecord(raw) || typeof raw.id !== "string") {
+      return null;
+    }
+    const key = ids.get(raw.id.trim());
+    const reason = text(raw.reason, max);
+    return key && reason ? { key, reason } : null;
+  };
+  const picks = limitPerTab(
+    value.picks
+      .map((raw) => toPick(raw, 80))
+      .filter((pick): pick is DigestPick => pick !== null)
+      .filter((pick, index, all) => all.findIndex((other) => other.key === pick.key) === index),
+  );
+  if (picks.length === 0) {
+    throw new UpstreamError("まとめの出力に記事がありません");
+  }
+  const stories = (Array.isArray(value.stories) ? value.stories : [])
+    .flatMap((raw): DigestStory[] => {
+      if (!isRecord(raw) || !Array.isArray(raw.ids)) {
+        return [];
+      }
+      const keys = [
+        ...new Set(raw.ids.map((id) => (typeof id === "string" ? ids.get(id.trim()) : undefined))),
+      ].filter((key): key is string => key !== undefined);
+      const title = text(raw.title, 40);
+      const summary = text(raw.summary, 160);
+      return keys.length >= 2 && title && summary ? [{ title, summary, keys }] : [];
+    })
+    .slice(0, MAX_STORIES);
+  return { picks, deepDive: toPick(value.deep_dive, 120), stories };
+}
+
+/** タブごとの呼び出しの出力を検証する。足りない記事はそのまま(一言なしで表示する)。 */
+export function parseNotes(value: unknown, ids: Map<string, string>): Record<string, DigestNote> {
+  if (!isRecord(value) || !Array.isArray(value.articles)) {
+    throw new UpstreamError("一言要約の出力の形式が正しくありません");
+  }
+  const entries = value.articles.flatMap((raw): [string, DigestNote][] => {
+    if (!isRecord(raw) || typeof raw.id !== "string") {
+      return [];
+    }
+    const key = ids.get(raw.id.trim());
+    const gist = text(raw.gist, 80);
+    const why = text(raw.why, 100);
+    const tags = (Array.isArray(raw.tags) ? raw.tags : [])
+      .map((tag) => text(tag, 24))
+      .filter((tag): tag is string => tag !== null)
+      .slice(0, MAX_TAGS);
+    return key && gist && why ? [[key, { gist, why, tags: [...new Set(tags)] }]] : [];
+  });
+  return Object.fromEntries(entries);
+}
+
+export type DigestLlm = { apiKey: string; llmModel: string; fetchFn: FetchFn };
+
+/**
+ * まとめを作る。前のまとめ(previous)があれば、まだ一言要約のない記事のタブだけ作り直す。
+ * 全体を見る呼び出しが失敗したら例外にする(保存しない)。タブごとの失敗は、そのタブを一言なしにする。
+ */
+export async function generateDigest(args: {
+  page: ViewerPage;
+  previous: Digest | null;
+  now: Date;
+  llm: DigestLlm;
+  onWarning?: (fields: Record<string, unknown>) => void;
+}): Promise<Digest> {
+  const items = digestItems(args.page);
+  const ids = new Map(items.map((item, index) => [`a${index + 1}`, item.key]));
+  const idOf = new Map([...ids].map(([id, key]) => [key, id]));
+  const overview = generateJson({
+    prompt: buildOverviewPrompt(
+      items.map((item) => ({
+        id: idOf.get(item.key) ?? "",
+        label: item.label,
+        title: item.title,
+        lead: leadText(item.html, OVERVIEW_LEAD_CHARS),
+      })),
+    ),
+    schema: OVERVIEW_SCHEMA,
+    ...args.llm,
+  }).then((value) => parseOverview(value, ids));
+
+  const previousNotes = args.previous?.notes ?? {};
+  const tabsToWrite = args.page.appNames.filter((appName) =>
+    items.some((item) => item.appName === appName && !previousNotes[item.key]),
+  );
+  const written = Promise.all(
+    tabsToWrite.map(async (appName) => {
+      const tabItems = items.filter((item) => item.appName === appName);
+      try {
+        const value = await generateJson({
+          prompt: buildNotesPrompt(
+            displayLabel(appName),
+            tabItems.map((item) => ({
+              id: idOf.get(item.key) ?? "",
+              title: item.title,
+              lead: leadText(item.html, TAB_LEAD_CHARS),
+            })),
+          ),
+          schema: NOTES_SCHEMA,
+          ...args.llm,
+        });
+        return parseNotes(value, ids);
+      } catch (error) {
+        args.onWarning?.({ event: "digest_notes_failed", app: appName, error: String(error) });
+        return {};
+      }
+    }),
+  );
+  const [summary, notes] = await Promise.all([overview, written]);
+  return {
+    version: 1,
+    day: args.page.date,
+    generatedAt: args.now.toISOString(),
+    keys: items.map((item) => item.key),
+    ...summary,
+    notes: Object.assign({}, previousNotes, ...notes),
+  };
+}
+
+/**
+ * まとめが無い、または記事が増えていれば作って保存する。ほかで作っている最中なら何もしない。
+ * 戻り値は、作り終えた(または作る必要がなかった)ときのまとめ。
+ */
+export async function ensureDigest(args: {
+  bucket: R2Bucket;
+  page: ViewerPage;
+  now: Date;
+  llm: DigestLlm;
+  onWarning?: (fields: Record<string, unknown>) => void;
+}): Promise<Digest | null> {
+  const day = args.page.date;
+  const previous = await readDigest(args.bucket, day);
+  if (digestItems(args.page).length === 0 || (previous && !isDigestStale(previous, args.page))) {
+    return previous;
+  }
+  const lock = await args.bucket.get(lockKey(day));
+  if (lock) {
+    const startedAt = Date.parse(await lock.text());
+    if (Number.isFinite(startedAt) && args.now.getTime() - startedAt < LOCK_TTL_MS) {
+      return previous;
+    }
+  }
+  await args.bucket.put(lockKey(day), args.now.toISOString());
+  try {
+    const digest = await generateDigest({ ...args, previous });
+    await args.bucket.put(digestKey(day), JSON.stringify(digest), {
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+    });
+    return digest;
+  } finally {
+    await args.bucket.delete(lockKey(day));
+  }
+}
+
+/** 画面に渡す状態。まとめがあれば ready、作れるなら pending(裏で作る)、鍵や記事が無ければ unavailable。 */
+export function digestStatus(digest: Digest | null, hasApiKey: boolean, hasArticles: boolean): DigestStatus {
+  if (digest) {
+    return "ready";
+  }
+  return hasApiKey && hasArticles ? "pending" : "unavailable";
+}

@@ -26,6 +26,11 @@ export const ICONS = {
   star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"></path>',
   grid: '<rect x="4" y="4" width="7" height="7" rx="1"></rect><rect x="13" y="4" width="7" height="7" rx="1"></rect><rect x="4" y="13" width="7" height="7" rx="1"></rect><rect x="13" y="13" width="7" height="7" rx="1"></rect>',
   list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"></path>',
+  eyeOff:
+    '<path d="M10.7 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.2 3.1M6.6 6.6A17 17 0 0 0 2.5 12S6 19 12 19a9.5 9.5 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"></path>',
+  check: '<path d="M20 6 9 17l-5-5"></path>',
+  target: '<circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle>',
+  layers: '<path d="m12 3 9 5-9 5-9-5z"></path><path d="m3 13 9 5 9-5"></path>',
   book: '<path d="M4 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H4zM20 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8z"></path>',
 };
 
@@ -34,7 +39,16 @@ export function icon(name: keyof typeof ICONS, size = 20): string {
 }
 
 /** 画面の JavaScript が描くボタンのアイコン。シェルに 1 度だけ埋め込み、`<use href="#icon-名前">` で参照する。 */
-const CLIENT_ICONS: Array<keyof typeof ICONS> = ["trash", "pencil", "external", "chevronLeft", "chevronRight", "star", "close"];
+const CLIENT_ICONS: Array<keyof typeof ICONS> = [
+  "trash",
+  "pencil",
+  "external",
+  "chevronLeft",
+  "chevronRight",
+  "star",
+  "close",
+  "eyeOff",
+];
 
 export function iconSprite(): string {
   const symbols = CLIENT_ICONS.map(

@@ -113,3 +113,12 @@ export async function removeHistoryEntry(db: D1Database, app: string, day: strin
 export async function clearHistory(db: D1Database): Promise<void> {
   await db.prepare("DELETE FROM reading_history").run();
 }
+
+/** その日の記事のうち、開いたことのある記事(`app:article_id`)。ホームで既読を薄く出す(#86)。 */
+export async function viewedKeysOnDay(db: D1Database, day: string): Promise<Set<string>> {
+  const { results } = await db
+    .prepare("SELECT app, article_id FROM reading_history WHERE day = ?")
+    .bind(day)
+    .all<{ app: string; article_id: string }>();
+  return new Set(results.map((row) => `${row.app}:${row.article_id}`));
+}
