@@ -5,7 +5,7 @@ AWS を使わずに、GitHub Actions と Cloudflare の無料枠で nook を動�
 ## 構成
 
 ```text
-GitHub Actions(毎日 06:17 JST の cron / 手動実行)
+GitHub Actions(毎週月曜 06:17 JST の cron / 手動実行)
   └─ Python の collector を実行
        └─ Markdown と state を R2(S3 互換 API)へ保存
 
@@ -66,7 +66,7 @@ gh variable set NOOK_ENABLED_COLLECTORS \
   --body hacker_news,paper_summarizer,arxiv_news,reddit_explorer,tech_feed,github_trending,tech_news,jp_tech_news
 ```
 
-`NOOK_ENABLED_COLLECTORS` は毎日の cron で実行する collector です。ここに入れた collector のうち、画面の設定画面で止めたものは予定実行で動きません。
+`NOOK_ENABLED_COLLECTORS` は週 1 回の cron で実行する collector です。ここに入れた collector のうち、画面の設定画面で止めたものは予定実行で動きません。
 
 - `product_hunt` は認証情報を登録してから追加します。
 - `google_alerts` は `configs/google_alerts/google_alerts.toml` に自分の RSS URL を書いてから追加します。
@@ -125,7 +125,7 @@ gh run watch
 
 ## 7. 収集の結果を Discord に通知する(任意)
 
-毎朝の収集が終わると、タブごとの件数、注目の記事(各タブの先頭)、失敗した collector を Discord に送れます(#22)。画面の再取得のボタンなどの手動実行は、失敗したときだけ送ります。依存のインストールなど collector より前で落ちたときも、失敗したことだけを送ります。
+予定実行の収集が終わると、タブごとの件数、注目の記事(各タブの先頭)、失敗した collector を Discord に送れます(#22)。画面の再取得のボタンなどの手動実行は、失敗したときだけ送ります。依存のインストールなど collector より前で落ちたときも、失敗したことだけを送ります。
 
 1. Discord で通知を受けるチャンネルの「チャンネルの編集 > 連携サービス > ウェブフック」から新しいウェブフックを作り、URL をコピーします。
 2. GitHub に登録します。URL はチャンネルに書き込める鍵なので、Secrets に入れます。

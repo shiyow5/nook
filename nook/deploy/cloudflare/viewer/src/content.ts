@@ -228,3 +228,24 @@ export function pageToState(page: ViewerPage, extra: { currentApp?: string | nul
     weather_data: {},
   };
 }
+
+/** 日付の指定がないとき、記事を探しにいく日数(収集は週 1 回、#79)。 */
+export const LATEST_DAY_LOOKBACK_DAYS = 14;
+
+/**
+ * 今日以前で記事(`{tab}/{YYYY-MM-DD}.md`)のある直近の日を返す。
+ * 直近 LATEST_DAY_LOOKBACK_DAYS 日に 1 本もなければ今日を返す。
+ */
+export async function latestArticleDay(bucket: R2Bucket, appNames: string[], today: string): Promise<string> {
+  const [year, month, date] = today.split("-").map(Number);
+  const since = new Date(Date.UTC(year, month - 1, date - LATEST_DAY_LOOKBACK_DAYS)).toISOString().slice(0, 10);
+  const days = await Promise.all(
+    appNames.map(async (appName) => {
+      const listed = await bucket.list({ prefix: `${appName}/`, startAfter: `${appName}/${since}` });
+      return listed.objects
+        .map((object) => /\/(\d{4}-\d{2}-\d{2})\.md$/.exec(object.key)?.[1])
+        .filter((day): day is string => day !== undefined && day <= today);
+    }),
+  );
+  return days.flat().reduce((latest, day) => (day > latest ? day : latest), "") || today;
+}
