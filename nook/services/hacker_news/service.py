@@ -8,8 +8,8 @@ from typing import Any
 import requests
 from bs4 import BeautifulSoup
 
+from nook.services.collect_window import max_articles_per_tab, take_top, window_start
 from nook.services.collector_storage import CollectorStorage
-from nook.services.concurrency import bounded_map
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
 from nook.services.thumbnail import image_from_soup, thumbnail_markdown
@@ -78,9 +78,12 @@ class Config:
         "https://hacker-news.firebaseio.com/v0/topstories.json"
     )
     hacker_news_item_url = "https://hacker-news.firebaseio.com/v0/item/{story_id}.json"
-    hacker_news_num_top_stories = 30
+    # 期間内の投稿をスコア順に検索する API(Algolia)。points でも絞れる
+    hacker_news_search_url = "https://hn.algolia.com/api/v1/search"
+    # 要約する候補の数。上位 N 本(NOOK_MAX_ARTICLES_PER_TAB)が取れなかった分をここから埋める
+    hacker_news_num_top_stories = 50
     summary_index_s3_key_format = "hacker_news/{date}.md"
-    threshold_days = 1
+    min_score = 20
 
 
 @dataclass
@@ -155,10 +158,11 @@ class HackerNewsRetriever:
         list[Story]
             処理されたストーリーのリスト。
         """
-        top_story_ids = self._get_top_storie_ids()[: Config.hacker_news_num_top_stories]
-        # 記事の取得と要約を上限つきで並行に行う。並びは ID の順のまま(#84)
-        results = bounded_map(self._build_story, top_story_ids)
-        return [story for story in results if story is not None]
+        # 期間内のスコアの高い順の候補から、上位 N 本を要約する。取れなかった投稿の分は
+        # 次の候補で埋める。上限は要約の前に当てる(#85)。取得と要約は並行に行う(#84)
+        ranked_ids = self._get_top_storie_ids()[: Config.hacker_news_num_top_stories]
+        selected = take_top(ranked_ids, self._build_story, max_articles_per_tab())
+        return [story for _, story in selected]
 
     def _build_story(self, story_id: int) -> Story | None:
         """1 本の投稿を取得して要約する。対象外なら None。"""
@@ -168,7 +172,7 @@ class HackerNewsRetriever:
             print(f"Skipping story {story_id}: Invalid data")
             return None
 
-        if story_data["score"] < 20:
+        if story_data["score"] < Config.min_score:
             return None
 
         title = story_data.get("title", "No Title")
@@ -291,6 +295,49 @@ class HackerNewsRetriever:
             return "要約の作成に失敗しました。元記事を開いて確認してください。"
 
     def _get_top_storie_ids(self) -> list[int]:
+        """期間内の投稿の ID をスコアの高い順に返す。検索 API が使えなければ今のトップ。"""
+        ids = self._get_window_story_ids()
+        if ids:
+            return ids
+        print("Falling back to the current top stories.")
+        return self._get_current_top_story_ids()
+
+    def _get_window_story_ids(self) -> list[int]:
+        """HN の検索 API(Algolia)で、直近の期間に投稿されたスコア上位の ID を取る(#85)。
+
+        Firebase の topstories は「今」のトップしか返さないので、週 1 回の収集では
+        1 週間分を見られる検索 API を使う。スコアの高い順に並べ直して返す。
+        """
+        since = int(window_start().timestamp())
+        try:
+            response = requests.get(
+                Config.hacker_news_search_url,
+                params={
+                    "tags": "story",
+                    "numericFilters": f"created_at_i>{since},points>={Config.min_score}",
+                    "hitsPerPage": Config.hacker_news_num_top_stories,
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+            hits = response.json().get("hits", [])
+        except (requests.exceptions.RequestException, ValueError) as e:
+            print(f"Error searching stories in the window: {e}")
+            return []
+        ranked = sorted(
+            (hit for hit in hits if isinstance(hit, dict)),
+            key=lambda hit: hit.get("points") or 0,
+            reverse=True,
+        )
+        ids: list[int] = []
+        for hit in ranked:
+            try:
+                ids.append(int(hit["objectID"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return ids
+
+    def _get_current_top_story_ids(self) -> list[int]:
         """Hacker News のトップストーリーIDリストを取得する。"""
         try:
             response = requests.get(

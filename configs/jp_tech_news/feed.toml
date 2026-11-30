@@ -2,7 +2,8 @@
 # 書式は configs/tech_news/feed.toml と同じ。`keywords` は任意で、指定すると
 # title / summary / content に一致した記事だけを残す。
 # 日本語を含む URL はパーセントエンコードして書く(そのままだと Zenn が 400 を返す)。
-# 各 feed から 1 日あたり最大 10 件、同じ URL は 1 件にまとめる。
+# 収集の期間(既定 7 日)の記事を各 feed から新しい順に最大 10 件取り、同じ URL は 1 件にまとめる。
+# そこから feed を順に回して 1 件ずつ選び、タブ全体で NOOK_MAX_ARTICLES_PER_TAB 件(既定 15)だけ要約する(#85)。
 
 [[feeds]]
 name = "zenn-trending"

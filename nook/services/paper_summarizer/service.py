@@ -10,8 +10,12 @@ import requests
 from pydantic import BaseModel
 
 from nook.services.arxiv_html import ARXIV_HTML_URL, extract_body_text
+from nook.services.collect_window import (
+    collect_window_days,
+    max_articles_per_tab,
+    take_top,
+)
 from nook.services.collector_storage import CollectorStorage
-from nook.services.concurrency import bounded_map
 from nook.services.llm_client import create_client
 from nook.services.paper_summarizer.summary_schema import (
     PaperSummarySections,
@@ -49,18 +53,43 @@ class PaperInfo:
 
 
 class PaperIdRetriever:
-    def retrieve_from_hugging_face(self) -> list[HuggingFacePaper]:
+    def retrieve_from_hugging_face(
+        self, window_days: int | None = None
+    ) -> list[HuggingFacePaper]:
         """
-        Retrieve the papers curated by Hugging Face.
+        Retrieve the papers curated by Hugging Face over the collection window.
+
+        週 1 回の収集なので、昨日から `window_days` 日前までの各日の Daily Papers を
+        まとめる(#85)。同じ論文が複数の日に出たら upvotes の多い方を使う。
+        一部の日が取れなくても続け、すべての日で失敗したときだけ例外を出す。
 
         Returns
         -------
         list[HuggingFacePaper]
             The list of arXiv papers and their upvotes.
         """
+        days = collect_window_days() if window_days is None else window_days
+        merged: dict[str, HuggingFacePaper] = {}
+        errors: list[Exception] = []
+        for days_ago in range(1, days + 1):
+            try:
+                papers = self._retrieve_day(date.today() - timedelta(days=days_ago))
+            except requests.RequestException as error:
+                logger.warning("failed to fetch hugging face papers: %s", error)
+                errors.append(error)
+                continue
+            for paper in papers:
+                known = merged.get(paper.arxiv_id)
+                if known is None or paper.upvotes > known.upvotes:
+                    merged[paper.arxiv_id] = paper
+        if errors and len(errors) == days:
+            raise errors[-1]
+        return list(merged.values())
+
+    def _retrieve_day(self, day: date) -> list[HuggingFacePaper]:
         response = requests.get(
             url=Config.hugging_face_api_url_format.format(
-                date=(date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+                date=day.strftime("%Y-%m-%d")
             ),
             timeout=Config.hugging_face_request_timeout_seconds,
         )
@@ -114,15 +143,14 @@ class PaperSummarizer:
 
         print(f"The number of new arXiv IDs: {len(new_arxiv_ids)}")
 
-        # 論文の取得と要約を上限つきで並行に行う。並びは upvotes の順のまま(#84)
-        results = bounded_map(self._process_paper_safely, new_arxiv_ids)
+        # upvotes の多い順に上位 N 本だけを要約する。要約できなかった分は次の論文で
+        # 埋める(#85)。取得と要約は並行に行い、並びは upvotes の順のまま(#84)
+        selected = take_top(
+            new_arxiv_ids, self._process_paper_safely, max_articles_per_tab()
+        )
 
         # 要約できなかった論文は処理済みに入れず、次回また試す(#78)
-        done = [
-            (arxiv_id, md)
-            for arxiv_id, md in zip(new_arxiv_ids, results, strict=True)
-            if md
-        ]
+        done = [(new_arxiv_ids[rank], md) for rank, md in selected if md]
         self._save_arxiv_ids([arxiv_id for arxiv_id, _ in done])
         self._store_summaries([md for _, md in done])
 
@@ -217,7 +245,9 @@ class PaperSummarizer:
 
     def _load_old_arxiv_ids(self) -> list[str]:
         arxiv_ids = []
-        for i in range(1, 8):
+        # 前回の実行(週 1 回なら 7 日前)で要約した論文と重ならないよう、期間の 2 倍
+        # (最低 7 日)さかのぼる
+        for i in range(1, max(7, 2 * collect_window_days()) + 1):
             state_key = Config.arxiv_ids_s3_key_format.format(
                 date=(date.today() - timedelta(days=i)).strftime("%Y-%m-%d")
             )

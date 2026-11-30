@@ -3,7 +3,7 @@ import os
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -11,8 +11,13 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
+from nook.services.collect_window import (
+    max_articles_per_tab,
+    round_robin,
+    take_top,
+    window_start,
+)
 from nook.services.collector_storage import CollectorStorage
-from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -29,7 +34,6 @@ _MARKDOWN_FORMAT = """
 class Config:
     google_alerts_max_entries_per_day = 20  # Limit entries per alert per day
     summary_index_s3_key_format = "google_alerts/{date}.md"
-    threshold_days = 1
 
     @classmethod
     def load_alerts(cls) -> list[dict[str, str]]:
@@ -59,17 +63,28 @@ class GoogleAlerts:  # Changed class name
             backend=build_storage_backend(os.environ),
         )
         self._alerts = Config.load_alerts()  # Changed variable name and loading method
-        self._threshold = datetime.now() - timedelta(days=Config.threshold_days)
+        # 週 1 回の収集なので、既定では直近 7 日の記事を対象にする(#85)
+        self._threshold = window_start()
 
     def __call__(self) -> None:
         # 記事の取得と要約を上限つきで並行に行い、並びはアラートの順のままにする(#84)
-        candidates = [
-            candidate
-            for alert in self._alerts
-            for candidate in self._alert_candidates(alert)
+        candidates_per_alert = [
+            [
+                (alert_index, position, candidate)
+                for position, candidate in enumerate(self._alert_candidates(alert))
+            ]
+            for alert_index, alert in enumerate(self._alerts)
         ]
-        results = bounded_map(self._process_candidate, candidates)
-        all_markdowns = [markdown for markdown in results if markdown]
+        # アラートを順に回して新しい記事から 1 本ずつ選び、上限は要約の前に当てる(#85)
+        ranked = round_robin(candidates_per_alert)
+        selected = take_top(
+            ranked,
+            lambda candidate: self._process_candidate(candidate[2]),
+            max_articles_per_tab(),
+        )
+        # 表示はアラートの順・各アラートの新しい順にまとめる
+        selected.sort(key=lambda pair: ranked[pair[0]][:2])
+        all_markdowns = [markdown for _, markdown in selected]
 
         if all_markdowns:
             self._store_summaries(all_markdowns)
