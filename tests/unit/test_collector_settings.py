@@ -189,3 +189,42 @@ def test_resolve_collector_names_applies_settings_only_when_asked(backend) -> No
         resolve_collector_names(
             names, {"NOOK_COLLECTOR_SETTINGS": "yes"}, lambda env: backend
         )
+
+
+def test_reddit_is_off_by_default_in_scheduled_runs_without_saved_settings(
+    backend,
+) -> None:
+    """Reddit は API も RSS も使えないので、明示的にオンにしない限り予定実行で動かさない(#94)。"""
+    names = apply_collector_settings(
+        ["hacker_news", "reddit_explorer"],
+        backend,
+        mode="apply",
+        scheduled=["hacker_news", "reddit_explorer"],
+    )
+
+    assert names == ["hacker_news"]
+    defaults = json.loads(backend.read_state(SETTINGS_SERVICE, DEFAULTS_KEY))
+    assert defaults["disabled_by_default"] == ["reddit_explorer"]
+
+
+def test_reddit_runs_when_turned_on_explicitly(backend) -> None:
+    _write_settings(
+        backend, {"version": 1, "collectors": {"reddit_explorer": {"enabled": True}}}
+    )
+
+    names = apply_collector_settings(
+        ["hacker_news", "reddit_explorer"],
+        backend,
+        mode="apply",
+        scheduled=["hacker_news", "reddit_explorer"],
+    )
+
+    assert names == ["hacker_news", "reddit_explorer"]
+
+
+def test_manual_runs_still_run_reddit_when_requested(backend) -> None:
+    names = apply_collector_settings(
+        ["reddit_explorer"], backend, mode="publish", scheduled=["reddit_explorer"]
+    )
+
+    assert names == ["reddit_explorer"]

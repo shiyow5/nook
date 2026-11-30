@@ -22,6 +22,10 @@ DEFAULTS_KEY = "defaults.json"
 RSS_SERVICES = ("tech_news", "jp_tech_news", "arxiv_news")
 
 SettingsMode = Literal["apply", "publish"]
+# 設定画面で明示的にオンにしない限り、予定実行で動かさない collector。
+# Reddit は API がネットワーク単位で止められ、RSS も 2026-11-13 で終わったため(#77、#94)。
+# API の申請が通ったら、設定画面でオンにするか、ここから外す
+DISABLED_BY_DEFAULT: frozenset[str] = frozenset({"reddit_explorer"})
 
 
 class FeedSetting(BaseModel):
@@ -65,7 +69,7 @@ class CollectorSettings(BaseModel):
 
     def is_enabled(self, name: str) -> bool:
         toggle = self.collectors.get(name)
-        return True if toggle is None else toggle.enabled
+        return name not in DISABLED_BY_DEFAULT if toggle is None else toggle.enabled
 
 
 def load_settings(backend: StorageBackend) -> CollectorSettings | None:
@@ -86,6 +90,10 @@ def build_defaults(collectors: Sequence[str]) -> dict[str, Any]:
     return {
         "version": 1,
         "collectors": list(collectors),
+        # 設定画面はこの一覧の collector を、保存した設定が無ければオフで表示する
+        "disabled_by_default": [
+            name for name in collectors if name in DISABLED_BY_DEFAULT
+        ],
         "rss": {
             service: {
                 "max_entries_per_feed": Config.max_entries_per_feed,
@@ -114,9 +122,10 @@ def apply_collector_settings(
     if raw is not None:
         # R2 の自動削除(作成から 90 日)で設定が消えないよう、毎回書き直して日付を新しくする
         backend.write_state(SETTINGS_SERVICE, SETTINGS_KEY, raw)
-    settings = load_settings(backend)
-    if mode == "publish" or settings is None:
+    if mode == "publish":
         return list(names)
+    # 設定が保存されていなくても、既定でオフの collector は外す
+    settings = load_settings(backend) or CollectorSettings()
     skipped = [name for name in names if not settings.is_enabled(name)]
     if skipped:
         print(
