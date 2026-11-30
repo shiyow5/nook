@@ -2,7 +2,7 @@
 // 記事ごとの「一言でいうと」「なぜ大事か」「タグ」を Gemini で作り、R2 に保存する。
 // 呼び出しは 1 回の収集につき、全体を見る 1 回とタブごとの 1 回ずつ。作ったものは作り直さない。
 import { UpstreamError } from "./chat";
-import { displayLabel, type ViewerPage } from "./content";
+import { displayLabel, TAB_GROUP_ORDER, tabMeta, type ViewerPage } from "./content";
 import type { FetchFn } from "./env";
 import { leadText } from "./home";
 import { matchesWord } from "./preferences";
@@ -208,7 +208,14 @@ const NOTES_SCHEMA = {
   required: ["articles"],
 };
 
-export type OverviewItem = { id: string; label: string; title: string; lead: string; popularity: string | null };
+export type OverviewItem = {
+  id: string;
+  group: string;
+  label: string;
+  title: string;
+  lead: string;
+  popularity: string | null;
+};
 
 function readerSection(reader: ReaderContext): string {
   const lines = [
@@ -229,7 +236,7 @@ export function buildOverviewPrompt(items: OverviewItem[], reader: ReaderContext
   1. 記事そのものの重要さ: 影響の大きさ、新しさ、実務への役立ち方
   2. 人気: 角かっこの後ろの「人気」(HN のポイント、GitHub のスター、票、タブ内の順位)。多くの人が注目した記事を重く見ます。人気の数字はタブによって桁が違うので、同じタブの中での高さで比べてください
   3. 読者に合うか: 下の「読者の手がかり」の興味のある語や、最近開いた・ブックマークした記事に近い話題を優先します。ただし上位 ${DIGEST_PICKS} 本のうち少なくとも 2 本は、読者の興味の外でも今週知っておくべき重要な記事にして、視野が狭くならないようにしてください
-  同じ話題から 2 本選ばないでください。丸かっこの中の分類(国内・News・HN・GitHub・Papers・arXiv など、論文のタブも含みます)はなるべく散らしてください。reason は「なぜ読むべきか」を 40 字以内で書いてください。読者の興味に合わせて選んだ記事はそのことが分かるように書きますが、興味のある語を挙げるのは、記事が実際にその語の話題を扱っているときだけにしてください
+  同じ話題から 2 本選ばないでください。${PICK_CANDIDATES} 本には、丸かっこの最初にある分類(国内・海外・論文)の記事を少なくとも 1 本ずつ入れ、上位 ${DIGEST_PICKS} 本にも各分類が入るように並べてください。丸かっこの中のタブ(News・HN・GitHub・Papers・arXiv など)もなるべく散らしてください。reason は「なぜ読むべきか」を 40 字以内で書いてください。読者の興味に合わせて選んだ記事はそのことが分かるように書きますが、興味のある語を挙げるのは、記事が実際にその語の話題を扱っているときだけにしてください
 - deep_dive: 演習やケーススタディで深く学ぶのに向いた記事を 1 本。仕組みや設計の判断が書かれていて、自分で手を動かして確かめられるものを選び、読者の興味に近いものを優先してください。reason は 60 字以内
 
 id は一覧の角かっこの中の値をそのまま使ってください。
@@ -238,7 +245,7 @@ id は一覧の角かっこの中の値をそのまま使ってください。
 ${readerSection(reader)}
 
 [記事一覧]
-${items.map((item) => `[${item.id}] (${item.label}${item.popularity ? `、人気: ${item.popularity}` : ""}) ${item.title} — ${item.lead}`).join("\n")}`;
+${items.map((item) => `[${item.id}] (${item.group === item.label ? item.group : `${item.group}・${item.label}`}${item.popularity ? `、人気: ${item.popularity}` : ""}) ${item.title} — ${item.lead}`).join("\n")}`;
 }
 
 export function buildNotesPrompt(label: string, items: { id: string; title: string; lead: string }[]): string {
@@ -284,26 +291,56 @@ function text(value: unknown, max: number): string | null {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
-/** 順位の高い順に、1 つのタブから 2 本までを 5 本選ぶ。足りなければ残りから順に足す。 */
-function limitPerTab(ranked: DigestPick[]): DigestPick[] {
-  const counts = new Map<string, number>();
-  const chosen = ranked.filter((pick) => {
-    const tab = splitArticleKey(pick.key).appName;
-    const count = counts.get(tab) ?? 0;
-    if (count >= MAX_PICKS_PER_TAB) {
-      return false;
+function groupOf(key: string): string {
+  return tabMeta(splitArticleKey(key).appName).group;
+}
+
+/**
+ * 5 本を選ぶ。まず国内・海外・論文のそれぞれから AI の順位がいちばん高い記事を 1 本ずつ入れ(#98)、
+ * 残りを順位の高い順に、1 つのタブから 2 本までで埋める。AI の順位に無い分類は、fallbacks
+ * (その分類で先頭の記事)を理由なしで入れる(画面は一言要約の「なぜ大事か」を出す)。並びは AI の順位の順。
+ */
+export function selectPicks(ranked: DigestPick[], fallbacks: string[] = []): DigestPick[] {
+  const required = TAB_GROUP_ORDER.flatMap((group): DigestPick[] => {
+    const best = ranked.find((pick) => groupOf(pick.key) === group);
+    if (best) {
+      return [best];
     }
-    counts.set(tab, count + 1);
-    return true;
+    const fallback = fallbacks.find((key) => groupOf(key) === group);
+    return fallback ? [{ key: fallback, reason: "" }] : [];
   });
-  const rest = ranked.filter((pick) => !chosen.includes(pick));
-  return [...chosen, ...rest].slice(0, DIGEST_PICKS);
+  const chosen = [...required];
+  const counts = new Map<string, number>();
+  for (const pick of chosen) {
+    const tab = splitArticleKey(pick.key).appName;
+    counts.set(tab, (counts.get(tab) ?? 0) + 1);
+  }
+  const has = (pick: DigestPick) => chosen.some((other) => other.key === pick.key);
+  for (const pick of ranked) {
+    const tab = splitArticleKey(pick.key).appName;
+    if (chosen.length < DIGEST_PICKS && !has(pick) && (counts.get(tab) ?? 0) < MAX_PICKS_PER_TAB) {
+      chosen.push(pick);
+      counts.set(tab, (counts.get(tab) ?? 0) + 1);
+    }
+  }
+  // 1 タブ 2 本の制限で埋まらなければ、制限を外して順位の順に足す
+  for (const pick of ranked) {
+    if (chosen.length < DIGEST_PICKS && !has(pick)) {
+      chosen.push(pick);
+    }
+  }
+  const rank = (pick: DigestPick) => {
+    const index = ranked.findIndex((other) => other.key === pick.key);
+    return index < 0 ? ranked.length : index;
+  };
+  return [...chosen].sort((a, b) => rank(a) - rank(b)).slice(0, DIGEST_PICKS);
 }
 
 /** 全体を見る呼び出しの出力を検証する。知らない id や重複は捨てる。 */
 export function parseOverview(
   value: unknown,
   ids: Map<string, string>,
+  fallbacks: string[] = [],
 ): Pick<Digest, "picks" | "deepDive"> {
   if (!isRecord(value) || !Array.isArray(value.picks)) {
     throw new UpstreamError("まとめの出力の形式が正しくありません");
@@ -316,11 +353,12 @@ export function parseOverview(
     const reason = text(raw.reason, max);
     return key && reason ? { key, reason } : null;
   };
-  const picks = limitPerTab(
+  const picks = selectPicks(
     value.picks
       .map((raw) => toPick(raw, 80))
       .filter((pick): pick is DigestPick => pick !== null)
       .filter((pick, index, all) => all.findIndex((other) => other.key === pick.key) === index),
+    fallbacks,
   );
   if (picks.length === 0) {
     throw new UpstreamError("まとめの出力に記事がありません");
@@ -403,6 +441,7 @@ export async function generateDigest(args: {
     prompt: buildOverviewPrompt(
       candidates.map((item) => ({
         id: idOf.get(item.key) ?? "",
+        group: tabMeta(item.appName).group,
         label: item.label,
         title: item.title,
         lead: leadText(item.html, OVERVIEW_LEAD_CHARS),
@@ -413,7 +452,7 @@ export async function generateDigest(args: {
     schema: OVERVIEW_SCHEMA,
     ...args.llm,
     timeoutMs: DIGEST_CALL_TIMEOUT_MS,
-  }).then((value) => parseOverview(value, ids));
+  }).then((value) => parseOverview(value, ids, candidates.map((item) => item.key)));
 
   const previousNotes = args.previous?.notes ?? {};
   const tabsToWrite = args.page.appNames.filter((appName) =>
