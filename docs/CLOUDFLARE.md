@@ -104,6 +104,8 @@ Worker は Access が付ける `Cf-Access-Jwt-Assertion` の署名・発行元�
 
 ```bash
 gh workflow run collect.yml -f collectors=jp_tech_news
+# 予定実行で失敗したタブを、その週の分として作り直す(収集日は 14 日前まで、#96)
+gh workflow run collect.yml -f collectors=paper_summarizer -f date=2026-11-30
 gh run watch
 ```
 

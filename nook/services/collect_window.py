@@ -8,7 +8,7 @@
 import os
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
 
@@ -22,6 +22,10 @@ WINDOW_DAYS_ENV = "NOOK_COLLECT_WINDOW_DAYS"
 DEFAULT_WINDOW_DAYS = 7
 MAX_ARTICLES_ENV = "NOOK_MAX_ARTICLES_PER_TAB"
 DEFAULT_MAX_ARTICLES = 15
+# 手動の収集で、保存する日付(収集日)を指定する(#96)。予定実行では空
+COLLECT_DATE_ENV = "NOOK_COLLECT_DATE"
+# 収集日として指定できる過去の日数(R2 の記事や既読の記録と食い違わない範囲)
+MAX_COLLECT_DATE_AGE_DAYS = 14
 
 
 def _positive_int(env: Mapping[str, str | None], name: str, default: int) -> int:
@@ -51,11 +55,41 @@ def max_articles_per_tab(env: Mapping[str, str | None] | None = None) -> int:
     )
 
 
+def collect_date(
+    env: Mapping[str, str | None] | None = None, *, today: date | None = None
+) -> date:
+    """収集日。保存する Markdown の日付と、期間の起点に使う(#96)。
+
+    `NOOK_COLLECT_DATE`(YYYY-MM-DD)があればその日、無ければ今日。
+    失敗したタブを後から同じ週の分として作り直すためのもので、未来と 14 日より前は受け付けない。
+    """
+    current = today or date.today()
+    raw = ((os.environ if env is None else env).get(COLLECT_DATE_ENV) or "").strip()
+    if not raw:
+        return current
+    try:
+        target = datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError as error:
+        raise ValueError(f"{COLLECT_DATE_ENV} must be YYYY-MM-DD: {raw!r}") from error
+    if target > current or (current - target).days > MAX_COLLECT_DATE_AGE_DAYS:
+        raise ValueError(
+            f"{COLLECT_DATE_ENV} must be within {MAX_COLLECT_DATE_AGE_DAYS} days before today: {raw!r}"
+        )
+    return target
+
+
 def window_start(
     now: datetime | None = None, env: Mapping[str, str | None] | None = None
 ) -> datetime:
-    """この時刻より後に公開された記事を対象にする。"""
-    return (now or datetime.now()) - timedelta(days=collect_window_days(env))
+    """この時刻より後に公開された記事を対象にする。収集日を指定したら、その日の同じ時刻から数える。"""
+    current = now or datetime.now()
+    target = collect_date(env, today=current.date())
+    anchor = (
+        datetime.combine(target, current.time())
+        if target != current.date()
+        else current
+    )
+    return anchor - timedelta(days=collect_window_days(env))
 
 
 def round_robin(groups: Sequence[Sequence[ItemT]]) -> list[ItemT]:

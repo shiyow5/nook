@@ -83,6 +83,7 @@ Nook は collector 群と viewer を `nook/services/` 配下のマイクロサ�
   - collector の core logic を持つ package。Lambda handler は置かず、設定は `configs/` から読む。
   - `paper_summarizer` は論文本文が大きいため、他 collector より長い LLM request timeout を使う。
   - `paper_summarizer` は Hugging Face papers API を収集の期間の各日分(既定 7 日)読み、`upvotes` で降順に並べ、既読 ID(期間の 2 倍、最低 7 日さかのぼる)を除いた上位 `NOOK_MAX_ARTICLES_PER_TAB` 本を処理する。
+  - 収集日(#96): 手動実行(collect.yml の workflow_dispatch)では `date`(YYYY-MM-DD)を指定でき、環境変数 `NOOK_COLLECT_DATE` で collector に渡す。`collect_window.collect_date` がこの日を「今日」として返し、保存する Markdown の日付、論文の既読 ID の日付、期間の起点(その日の同じ時刻から 7 日)、通知の日付に使う。予定のタブが 1 つだけ失敗したとき、同じ週の分として作り直すためのもの。未来と 14 日より前は受け付けない。Markdown が増えると viewer の週のまとめは、足りないタブの一言要約と 5 本・話題を作り直す。
   - 既定でオフの collector(#94): `collector_settings.py` の `DISABLED_BY_DEFAULT`(いまは reddit_explorer)は、設定画面で明示的にオン(`enabled: true`)にしない限り予定実行(apply)で動かさない。設定が保存されていないときも同じ。`defaults.json` の `disabled_by_default` で設定画面にも伝え、画面は既定と違うものだけを保存する。手動実行(publish)と再取得は指定どおり動かす。Reddit は API がネットワーク単位で止められ(#77)、RSS も 2026-11-13 で終わったため。
   - `reddit_explorer` は設定された subreddit 群から期間内の top の post を集約し、`upvotes` 降順の上位 `NOOK_MAX_ARTICLES_PER_TAB` 本を markdown 化する。
   - `tech_news` 系(tech_news / jp_tech_news)は記事ページの本文と RSS の本文(content か summary)を比べ、長い方を要約に使う。記事ページが Bot 確認のページを返すサイト(36Kr など、#9)でも、RSS に全文があれば要約できる。
