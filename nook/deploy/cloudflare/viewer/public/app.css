@@ -951,3 +951,6 @@ body.show-muted .tab-row.is-muted { display: flex !important; }
   .feed-chevron { grid-column: 2; grid-row: 1; }
   .feed-limit { margin-left: auto; }
 }
+.story-kind { align-self: flex-start; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.story-kind.is-event { background: var(--accent-soft); color: var(--accent-strong); }
+.story-kind.is-trend { background: #f3efe6; color: #7a5a12; }

@@ -46,7 +46,7 @@ export type HomeCard = HomeArticle & {
 
 export type HomePick = HomeCard & { reason: string | null };
 
-export type HomeStory = { title: string; summary: string; items: HomeCard[] };
+export type HomeStory = { title: string; summary: string; kind: "event" | "trend"; items: HomeCard[] };
 
 export type HomeDeepDive = HomeCard & { reason: string; practiceHref: string; practiced: boolean };
 
@@ -195,7 +195,7 @@ export function buildHomeData(page: ViewerPage, today: string, context: HomeCont
         }
       : null;
   const stories = (digest?.stories ?? [])
-    .map((story) => ({ title: story.title, summary: story.summary, items: cardsOf(story.keys) }))
+    .map((story) => ({ title: story.title, summary: story.summary, kind: story.kind ?? "event", items: cardsOf(story.keys) }))
     .filter((story) => story.items.length >= 2);
 
   return {
@@ -476,6 +476,7 @@ function renderStories(stories: HomeStory[]): string {
     .map(
       (story) => `        <article class="story-card">
           <div class="story-head">${icon("layers", 18)}<h3>${escapeHtml(story.title)}</h3><span class="story-count">${story.items.length} 本</span></div>
+          <span class="story-kind is-${story.kind}">${story.kind === "event" ? "同じ出来事" : "今週の流れ"}</span>
           <p class="story-summary">${escapeHtml(story.summary)}</p>
           <ol class="story-list">
 ${story.items
@@ -488,8 +489,8 @@ ${story.items.length > STORY_ITEMS ? `          <details class="story-more"><sum
     .join("\n");
   return `    <section class="home-section" aria-labelledby="stories-title">
       <div class="home-section-head">
-        <h2 id="stories-title">同じ話題のまとめ</h2>
-        <span class="home-section-note">いくつものタブが取り上げた話題です</span>
+        <h2 id="stories-title">話題のまとめ</h2>
+        <span class="home-section-note">${DIGEST_PERIOD_LABEL}多くの記事が取り上げた出来事と流れです</span>
       </div>
       <div class="story-cards">
 ${cards}

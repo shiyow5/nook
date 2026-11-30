@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { type AppDeps, handleRequest } from "../src/app";
-import { type Digest, digestKey, parseNotes, parseOverview, popularityOf, readDigest } from "../src/digest";
+import { type Digest, digestKey, parseNotes, parseOverview, parseStories, popularityOf, readDigest } from "../src/digest";
 import { runScheduledDigest } from "../src/homeContext";
 
 const DAY = "2026-11-30";
@@ -36,9 +36,12 @@ function geminiDeps(options: { failOverview?: boolean } = {}) {
         payload = {
           picks: ids.map((id) => ({ id, reason: `読む理由 ${id}` })),
           deep_dive: { id: ids[0], reason: "仕組みを手で確かめられる" },
+        };
+      } else if (prompt.includes("話題ごとにまとめてください")) {
+        payload = {
           stories: [
-            { ids: ids.slice(0, 2), title: "国内の話題", summary: "国内で 2 本が取り上げた" },
-            { ids: [ids[0]], title: "1 本だけ", summary: "捨てる" },
+            { kind: "event", ids: ids.slice(0, 2), title: "国内の話題", summary: "国内で 2 本が取り上げた" },
+            { kind: "trend", ids: [ids[0]], title: "1 本だけ", summary: "捨てる" },
           ],
         };
       } else {
@@ -93,7 +96,7 @@ describe("digest output parsers (#86)", () => {
     ["a2", "tech_news:y"],
   ]);
 
-  it("keeps known, unique picks and only stories with two or more articles", () => {
+  it("keeps known, unique picks", () => {
     const parsed = parseOverview(
       {
         picks: [
@@ -103,17 +106,28 @@ describe("digest output parsers (#86)", () => {
           { id: "a2", reason: "r2" },
         ],
         deep_dive: { id: "a2", reason: "deep" },
-        stories: [
-          { ids: ["a1", "a2", "a2"], title: "t", summary: "s" },
-          { ids: ["a1", "zz"], title: "t", summary: "s" },
-        ],
       },
       ids,
     );
 
     expect(parsed.picks.map((pick) => pick.key)).toEqual(["jp_tech_news:x", "tech_news:y"]);
     expect(parsed.deepDive).toEqual({ key: "tech_news:y", reason: "deep" });
-    expect(parsed.stories).toEqual([{ title: "t", summary: "s", keys: ["jp_tech_news:x", "tech_news:y"] }]);
+  });
+
+  it("keeps stories with two or more known articles and puts each article in one story only", () => {
+    const three = new Map([...ids, ["a3", "hacker_news:z"]]);
+    const stories = parseStories(
+      {
+        stories: [
+          { kind: "event", ids: ["a1", "a2", "a2"], title: "t", summary: "s" },
+          { kind: "trend", ids: ["a1", "a3"], title: "重なり", summary: "a1 は前の話題で使ったので 1 本だけ残り、捨てる" },
+          { kind: "weird", ids: ["a3", "zz", "a2"], title: "t3", summary: "s3" },
+        ],
+      },
+      three,
+    );
+
+    expect(stories).toEqual([{ title: "t", summary: "s", keys: ["jp_tech_news:x", "tech_news:y"], kind: "event" }]);
   });
 
   it("takes at most two picks from one tab while others have candidates", () => {
@@ -163,7 +177,7 @@ describe("weekly digest generation (#86)", () => {
     const fake = await buildDigest();
     const digest = (await readDigest(env.NOOK_BUCKET, DAY)) as Digest;
 
-    expect(fake.geminiCalls()).toHaveLength(3);
+    expect(fake.geminiCalls()).toHaveLength(4);
     expect(digest.picks).toHaveLength(3);
     expect(Object.keys(digest.notes)).toHaveLength(3);
     expect(digest.stories).toHaveLength(1);
@@ -181,7 +195,7 @@ describe("weekly digest generation (#86)", () => {
     await runScheduledDigest(testEnv(), DAY, again.deps.now(), again.deps.fetch);
     const prompts = again.geminiCalls().map((call) => JSON.parse(call.body).contents[0].parts[0].text as string);
 
-    expect(prompts).toHaveLength(2);
+    expect(prompts).toHaveLength(3);
     expect(prompts.filter((prompt) => prompt.includes("「arXiv」"))).toHaveLength(1);
     expect(Object.keys(((await readDigest(env.NOOK_BUCKET, DAY)) as Digest).notes)).toHaveLength(4);
   });
@@ -204,7 +218,7 @@ describe("weekly digest generation (#86)", () => {
     const ready = await (await handleRequest(request(`/api/digest?date=${DAY}`), testEnv(), fake.deps)).json();
 
     expect(ready).toEqual({ status: "ready" });
-    expect(fake.geminiCalls()).toHaveLength(3);
+    expect(fake.geminiCalls()).toHaveLength(4);
   });
 
   it("does not call Gemini without an API key", async () => {
@@ -283,8 +297,9 @@ describe("home with a digest (#86)", () => {
 
     const html = await home(fake.deps);
 
-    expect(html).toContain("同じ話題のまとめ");
+    expect(html).toContain("話題のまとめ");
     expect(html).toContain("<h3>国内の話題</h3>");
+    expect(html).toContain('<span class="story-kind is-event">同じ出来事</span>');
     expect(html).not.toContain("1 本だけ");
   });
 
@@ -420,5 +435,19 @@ describe("personalised picks (#86)", () => {
     expect(prompt).toContain("Papers・arXiv など、論文のタブも含みます");
     expect(prompt).toContain("国内の一本目");
     expect(prompt).not.toContain("国内の二本目");
+  });
+});
+
+describe("story grouping prompt (#86)", () => {
+  it("sends titles, gists and tags, and asks for several topics including weekly trends", async () => {
+    const fake = await buildDigest();
+    const prompt = fake
+      .geminiCalls()
+      .map((call) => JSON.parse(call.body).contents[0].parts[0].text as string)
+      .find((text) => text.includes("話題ごとにまとめてください")) as string;
+
+    expect(prompt).toMatch(/\[a\d\] \(国内\) 国内の一本目 — 一言 a\d \[国内\]/);
+    expect(prompt).toContain("話題を 4〜6 個");
+    expect(prompt).toContain("trend");
   });
 });

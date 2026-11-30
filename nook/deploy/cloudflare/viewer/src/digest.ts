@@ -14,7 +14,9 @@ export const DIGEST_PICKS = 5;
 /** AI には多めに順位をつけさせ、1 つのタブから選ぶのは 2 本までにする(偏り防止)。 */
 const PICK_CANDIDATES = 10;
 const MAX_PICKS_PER_TAB = 2;
-const MAX_STORIES = 5;
+const MAX_STORIES = 6;
+/** 1 つの話題に並べる記事の上限。 */
+const MAX_STORY_ITEMS = 8;
 const MAX_TAGS = 3;
 const OVERVIEW_LEAD_CHARS = 160;
 const TAB_LEAD_CHARS = 600;
@@ -25,7 +27,9 @@ const CHARS_PER_MINUTE = 500;
 
 export type DigestNote = { gist: string; why: string; tags: string[] };
 export type DigestPick = { key: string; reason: string };
-export type DigestStory = { title: string; summary: string; keys: string[] };
+/** event は同じ発表・出来事、trend は今週いくつもの記事が扱った流れ(#86)。 */
+export type StoryKind = "event" | "trend";
+export type DigestStory = { title: string; summary: string; keys: string[]; kind?: StoryKind };
 export type Digest = {
   version: 1;
   day: string;
@@ -155,21 +159,29 @@ const OVERVIEW_SCHEMA = {
   properties: {
     picks: { type: "ARRAY", items: PICK_SCHEMA },
     deep_dive: PICK_SCHEMA,
+  },
+  required: ["picks", "deep_dive"],
+};
+
+const STORIES_SCHEMA = {
+  type: "OBJECT",
+  properties: {
     stories: {
       type: "ARRAY",
       items: {
         type: "OBJECT",
         properties: {
+          kind: { type: "STRING", enum: ["event", "trend"] },
           ids: { type: "ARRAY", items: { type: "STRING" } },
           title: { type: "STRING" },
           summary: { type: "STRING" },
         },
-        required: ["ids", "title", "summary"],
-        propertyOrdering: ["ids", "title", "summary"],
+        required: ["kind", "ids", "title", "summary"],
+        propertyOrdering: ["kind", "ids", "title", "summary"],
       },
     },
   },
-  required: ["picks", "deep_dive", "stories"],
+  required: ["stories"],
 };
 
 const NOTES_SCHEMA = {
@@ -207,7 +219,7 @@ function readerSection(reader: ReaderContext): string {
 }
 
 export function buildOverviewPrompt(items: OverviewItem[], reader: ReaderContext = EMPTY_READER): string {
-  return `あなたはソフトウェアエンジニア向けの技術ニュースの編集者で、1 人の読者のために${DIGEST_PERIOD_LABEL}の記事を選びます。次の記事一覧から、日本語で次の 3 つを選んでください。
+  return `あなたはソフトウェアエンジニア向けの技術ニュースの編集者で、1 人の読者のために${DIGEST_PERIOD_LABEL}の記事を選びます。次の記事一覧から、日本語で次の 2 つを選んでください。
 
 - picks: ${DIGEST_PERIOD_LABEL}読むべき記事を、読むべき順に ${PICK_CANDIDATES} 本。次の 3 つを合わせて判断してください
   1. 記事そのものの重要さ: 影響の大きさ、新しさ、実務への役立ち方
@@ -215,7 +227,6 @@ export function buildOverviewPrompt(items: OverviewItem[], reader: ReaderContext
   3. 読者に合うか: 下の「読者の手がかり」の興味のある語や、最近開いた・ブックマークした記事に近い話題を優先します。ただし上位 ${DIGEST_PICKS} 本のうち少なくとも 2 本は、読者の興味の外でも今週知っておくべき重要な記事にして、視野が狭くならないようにしてください
   同じ話題から 2 本選ばないでください。丸かっこの中の分類(国内・News・HN・GitHub・Papers・arXiv など、論文のタブも含みます)はなるべく散らしてください。reason は「なぜ読むべきか」を 40 字以内で書いてください。読者の興味に合わせて選んだ記事はそのことが分かるように書きますが、興味のある語を挙げるのは、記事が実際にその語の話題を扱っているときだけにしてください
 - deep_dive: 演習やケーススタディで深く学ぶのに向いた記事を 1 本。仕組みや設計の判断が書かれていて、自分で手を動かして確かめられるものを選び、読者の興味に近いものを優先してください。reason は 60 字以内
-- stories: 別々の記事が同じ発表・出来事・話題を扱っているまとまりを、多いものから最大 ${MAX_STORIES} 個。ids には 2 本以上の記事を入れ、title は話題を 25 字以内、summary はまとめて何が起きたかを 80 字以内で書いてください。該当がなければ空の配列にしてください
 
 id は一覧の角かっこの中の値をそのまま使ってください。
 
@@ -231,11 +242,27 @@ export function buildNotesPrompt(label: string, items: { id: string; title: stri
 
 - gist: 一言でいうと何の記事か。40 字以内で、結論を先に書く
 - why: エンジニアにとってなぜ大事か、何に役立つか。50 字以内。記事に書かれていないことは断定しない
-- tags: その記事の分野を表す短い一般的な語を 1〜${MAX_TAGS} 個。記事の中身から考え、中身と関係のない語は入れない。製品名や会社名ではなく、分野の名前(言語名、技術分野、業界など)にする。同じ意味の語は表記をそろえる
+- tags: その記事の分野を表す短い一般的な語を 1〜${MAX_TAGS} 個。記事の中身から考え、中身と関係のない語は入れない。製品名や会社名ではなく、分野の名前(言語名、技術分野、業界など)にする。「AI」「人工知能」「技術」のように広すぎてほとんどの記事に当てはまる語は使わず、「LLM」「AIエージェント」「AIコーディング」「データセンター」のように 1 段具体的にする。同じ意味の語は表記をそろえる
 
 id は角かっこの中の値をそのまま使い、すべての記事について書いてください。
 
 ${items.map((item) => `[${item.id}] ${item.title}\n${item.lead}`).join("\n\n")}`;
+}
+
+export type StoryItem = { id: string; label: string; title: string; gist: string; tags: string[] };
+
+export function buildStoriesPrompt(items: StoryItem[]): string {
+  return `次は技術ニュースの${DIGEST_PERIOD_LABEL}の記事一覧です(角かっこは id、丸かっこはタブ、その後に題名、一言要約、タグ)。読者が「${DIGEST_PERIOD_LABEL}は何が話題だったか」を数分でつかめるよう、記事を話題ごとにまとめてください。
+
+- stories: 話題を ${MAX_STORIES - 2}〜${MAX_STORIES} 個。記事の多い話題から順に並べる
+  - kind: 同じ発表・出来事・事件を複数の記事が扱っているなら event、別々の出来事だが同じ流れ(例: AI エージェントの実務での使い方、データセンターと電力)を多くの記事が扱っているなら trend
+  - ids: その話題の記事を 2〜${MAX_STORY_ITEMS} 本。event は 2 本から、trend は 3 本以上にする。1 本の記事は 1 つの話題にだけ入れる。なるべく複数のタブにまたがる話題を選ぶ
+  - title: 話題を 25 字以内。「AI」のような広すぎる題にせず、何の話かが分かるようにする
+  - summary: まとめた記事から分かることを 100 字以内。個々の記事の紹介ではなく、全体として何が起きているかを書く。記事に書かれていないことは断定しない
+
+id は角かっこの中の値をそのまま使ってください。
+
+${items.map((item) => `[${item.id}] (${item.label}) ${item.title} — ${item.gist}${item.tags.length ? ` [${item.tags.join(", ")}]` : ""}`).join("\n")}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -273,7 +300,7 @@ function limitPerTab(ranked: DigestPick[]): DigestPick[] {
 export function parseOverview(
   value: unknown,
   ids: Map<string, string>,
-): Pick<Digest, "picks" | "deepDive" | "stories"> {
+): Pick<Digest, "picks" | "deepDive"> {
   if (!isRecord(value) || !Array.isArray(value.picks)) {
     throw new UpstreamError("まとめの出力の形式が正しくありません");
   }
@@ -294,20 +321,35 @@ export function parseOverview(
   if (picks.length === 0) {
     throw new UpstreamError("まとめの出力に記事がありません");
   }
-  const stories = (Array.isArray(value.stories) ? value.stories : [])
+  return { picks, deepDive: toPick(value.deep_dive, 120) };
+}
+
+/** 話題のまとめの出力を検証する。知らない id は捨て、同じ記事は先に出た話題にだけ入れる。 */
+export function parseStories(value: unknown, ids: Map<string, string>): DigestStory[] {
+  if (!isRecord(value) || !Array.isArray(value.stories)) {
+    throw new UpstreamError("話題のまとめの出力の形式が正しくありません");
+  }
+  const used = new Set<string>();
+  return value.stories
     .flatMap((raw): DigestStory[] => {
       if (!isRecord(raw) || !Array.isArray(raw.ids)) {
         return [];
       }
-      const keys = [
-        ...new Set(raw.ids.map((id) => (typeof id === "string" ? ids.get(id.trim()) : undefined))),
-      ].filter((key): key is string => key !== undefined);
+      const keys = [...new Set(raw.ids.map((id) => (typeof id === "string" ? ids.get(id.trim()) : undefined)))]
+        .filter((key): key is string => key !== undefined && !used.has(key))
+        .slice(0, MAX_STORY_ITEMS);
       const title = text(raw.title, 40);
-      const summary = text(raw.summary, 160);
-      return keys.length >= 2 && title && summary ? [{ title, summary, keys }] : [];
+      const summary = text(raw.summary, 200);
+      const kind: StoryKind = raw.kind === "event" ? "event" : "trend";
+      if (keys.length < 2 || !title || !summary) {
+        return [];
+      }
+      for (const key of keys) {
+        used.add(key);
+      }
+      return [{ title, summary, keys, kind }];
     })
     .slice(0, MAX_STORIES);
-  return { picks, deepDive: toPick(value.deep_dive, 120), stories };
 }
 
 /** タブごとの呼び出しの出力を検証する。足りない記事はそのまま(一言なしで表示する)。 */
@@ -393,14 +435,38 @@ export async function generateDigest(args: {
       }
     }),
   );
-  const [summary, notes] = await Promise.all([overview, written]);
+  // 話題のまとめは一言要約とタグを見てから作る(題名と冒頭だけより、まとまりを見つけやすい)
+  const stories = written.then(async (written): Promise<{ notes: Record<string, DigestNote>; stories: DigestStory[] }> => {
+    const notes: Record<string, DigestNote> = Object.assign({}, previousNotes, ...written);
+    try {
+      const value = await generateJson({
+        prompt: buildStoriesPrompt(
+          items.map((item) => ({
+            id: idOf.get(item.key) ?? "",
+            label: item.label,
+            title: item.title,
+            gist: notes[item.key]?.gist ?? leadText(item.html, OVERVIEW_LEAD_CHARS),
+            tags: notes[item.key]?.tags ?? [],
+          })),
+        ),
+        schema: STORIES_SCHEMA,
+        ...args.llm,
+      });
+      return { notes, stories: parseStories(value, ids) };
+    } catch (error) {
+      args.onWarning?.({ event: "digest_stories_failed", error: String(error) });
+      return { notes, stories: args.previous?.stories ?? [] };
+    }
+  });
+  const [summary, grouped] = await Promise.all([overview, stories]);
   return {
     version: 1,
     day: args.page.date,
     generatedAt: args.now.toISOString(),
     keys: items.map((item) => item.key),
     ...summary,
-    notes: Object.assign({}, previousNotes, ...notes),
+    stories: grouped.stories,
+    notes: grouped.notes,
   };
 }
 
