@@ -102,8 +102,13 @@ function thumbnail(url, className) {
   return image;
 }
 
-function cloneArticle(article) {
+// ジャンルの「すべて」(#102)。全タブの記事を 1 つの一覧にする仮のタブ名
+const ALL_TAB = "all";
+
+function cloneArticle(article, appName) {
   return {
+    // 記事が属するタブ。「すべて」でも、保存や AI への問い合わせはこのタブに対して行う
+    app_name: appName,
     article_id: article.article_id,
     title: article.title,
     html: article.html || "",
@@ -130,7 +135,7 @@ function startViewer() {
     groupOrder: initial.tab_group_order || [],
     currentApp: initial.current_app || initial.app_names[0] || null,
     articles: Object.fromEntries(
-      initial.app_names.map((name) => [name, (initial.articles[name] || []).map(cloneArticle)]),
+      initial.app_names.map((name) => [name, (initial.articles[name] || []).map((article) => cloneArticle(article, name))]),
     ),
     markdownExists: { ...initial.markdown_exists },
     markdownUpdatedAt: { ...initial.markdown_updated_at },
@@ -214,11 +219,34 @@ function startViewer() {
   };
 
   function label(appName) {
+    if (appName === ALL_TAB) {
+      return "すべて";
+    }
     return runtime.tabMeta[appName]?.label || appName;
   }
 
+  /** 国内・海外・論文の順に並べたタブ(「すべて」の一覧の並び)。 */
+  function groupedApps() {
+    const rank = (name) => {
+      const index = runtime.groupOrder.indexOf(runtime.tabMeta[name]?.group);
+      return index < 0 ? runtime.groupOrder.length : index;
+    };
+    return runtime.appNames
+      .map((name, index) => ({ name, index }))
+      .sort((a, b) => rank(a.name) - rank(b.name) || a.index - b.index)
+      .map(({ name }) => name);
+  }
+
   function articlesOf(appName = runtime.currentApp) {
+    if (appName === ALL_TAB) {
+      return groupedApps().flatMap((name) => runtime.articles[name] || []);
+    }
     return appName ? runtime.articles[appName] || [] : [];
+  }
+
+  /** 記事が属するタブ。お気に入り・履歴・学び・チャットはこのタブに対して行う。 */
+  function appOf(article) {
+    return article.app_name || runtime.currentApp;
   }
 
   function selectedIndex() {
@@ -232,7 +260,7 @@ function startViewer() {
   }
 
   function chatKey(article) {
-    return `${runtime.currentApp}:${article.article_id}`;
+    return `${appOf(article)}:${article.article_id}`;
   }
 
   function setStatus(message) {
@@ -300,7 +328,7 @@ function startViewer() {
   }
 
   function isFavorite(article) {
-    return runtime.favorites[runtime.currentApp]?.has(article.article_id) || false;
+    return runtime.favorites[appOf(article)]?.has(article.article_id) || false;
   }
 
   function favoriteButton(article) {
@@ -311,14 +339,14 @@ function startViewer() {
     button.className = "favorite-button";
     button.setAttribute("aria-pressed", String(saved));
     makeIconButton(button, "star", saved ? "ブックマークから外す" : "ブックマークに保存");
-    button.disabled = runtime.pendingFavorites.has(`${runtime.currentApp}:${article.article_id}`);
+    button.disabled = runtime.pendingFavorites.has(`${appOf(article)}:${article.article_id}`);
     button.addEventListener("click", () => toggleFavorite(article));
     return button;
   }
 
   // 押したらすぐ表示を切り替え、保存に失敗したら元に戻して理由を出す
   async function toggleFavorite(article) {
-    const appName = runtime.currentApp;
+    const appName = appOf(article);
     const key = `${appName}:${article.article_id}`;
     if (runtime.pendingFavorites.has(key)) {
       return;
@@ -373,12 +401,12 @@ function startViewer() {
   // 閲覧履歴(#73)。renderReader は保存ボタンなどでも呼ばれるので、記事が変わったときだけ送る
   let lastRecordedKey = null;
   function recordHistory(article) {
-    const key = `${runtime.currentApp}|${runtime.date}|${article.article_id}`;
+    const key = `${appOf(article)}|${runtime.date}|${article.article_id}`;
     if (key === lastRecordedKey) {
       return;
     }
     lastRecordedKey = key;
-    fetch(`/api/history/${encodeURIComponent(runtime.currentApp)}`, {
+    fetch(`/api/history/${encodeURIComponent(appOf(article))}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ article_id: article.article_id, date: runtime.date }),
@@ -404,7 +432,11 @@ function startViewer() {
         }
         const source = document.createElement("span");
         source.className = "row-source";
-        source.textContent = article.source || "";
+        // 「すべて」では、どのタブの記事かも出す
+        source.textContent =
+          runtime.currentApp === ALL_TAB
+            ? [label(appOf(article)), article.source].filter(Boolean).join(" · ")
+            : article.source || "";
         const title = document.createElement("span");
         title.className = "row-title";
         title.textContent = article.title;
@@ -465,7 +497,7 @@ function startViewer() {
     const position = document.createElement("span");
     position.textContent = `${index + 1} / ${articles.length}`;
     meta.append(chip, position);
-    const note = (runtime.digestNotes[runtime.currentApp] || {})[article.article_id];
+    const note = (runtime.digestNotes[appOf(article)] || {})[article.article_id];
     if (note) {
       const minutes = document.createElement("span");
       minutes.className = "article-minutes";
@@ -576,7 +608,7 @@ function startViewer() {
     entry.error = "";
     renderStudy();
     try {
-      const response = await fetch(`/api/study/${encodeURIComponent(runtime.currentApp)}`, {
+      const response = await fetch(`/api/study/${encodeURIComponent(appOf(article))}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ article_id: article.article_id, date: runtime.date, kind }),
@@ -649,7 +681,7 @@ function startViewer() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "text-button term-add";
-    const key = `${runtime.currentApp}:${term.word.toLowerCase()}`;
+    const key = `${appOf(article)}:${term.word.toLowerCase()}`;
     const added = runtime.glossaryAdded.has(key);
     button.textContent = added ? "辞書に追加済み" : "＋ 辞書に追加";
     button.disabled = added;
@@ -663,7 +695,7 @@ function startViewer() {
           body: JSON.stringify({
             word: term.word,
             explanation: term.explanation,
-            app: runtime.currentApp,
+            app: appOf(article),
             date: runtime.date,
             article_id: article.article_id,
           }),
@@ -1024,6 +1056,8 @@ function startViewer() {
 
   function render() {
     document.body.dataset.view = runtime.view;
+    // 再取得はタブごとの操作なので、「すべて」では出さない
+    el.retryButton.hidden = runtime.currentApp === ALL_TAB;
     renderTabs();
     renderList();
     renderReader();
@@ -1032,7 +1066,7 @@ function startViewer() {
   }
 
   function selectApp(appName) {
-    if (!runtime.appNames.includes(appName)) {
+    if (appName !== ALL_TAB && !runtime.appNames.includes(appName)) {
       return;
     }
     runtime.currentApp = appName;
@@ -1053,6 +1087,8 @@ function startViewer() {
     renderList();
     renderReader();
     renderStudy();
+    // 読み直したときや URL を共有したときに、同じ記事が開くようにする
+    syncUrl();
     window.scrollTo({ top: 0 });
     if (narrow.matches) {
       setView("read");
@@ -1119,7 +1155,7 @@ function startViewer() {
       throw new Error(`記事の読み込みに失敗しました(${response.status})`);
     }
     const payload = await response.json();
-    runtime.articles[appName] = (payload.articles || []).map(cloneArticle);
+    runtime.articles[appName] = (payload.articles || []).map((article) => cloneArticle(article, appName));
     runtime.markdownExists[appName] = runtime.articles[appName].length > 0;
     runtime.markdownUpdatedAt[appName] = payload.updated_at || null;
     return runtime.articles[appName].length > 0;
@@ -1156,7 +1192,7 @@ function startViewer() {
 
   async function retryCurrentApp() {
     const appName = runtime.currentApp;
-    if (!appName) {
+    if (!appName || appName === ALL_TAB) {
       return;
     }
     el.retryButton.disabled = true;
@@ -1195,7 +1231,7 @@ function startViewer() {
     if (runtime.pendingChats.has(key)) {
       return;
     }
-    const appName = runtime.currentApp;
+    const appName = appOf(article);
     const history = runtime.chats[key] || [];
     const priorHistory = serializeHistory(history);
     runtime.chats[key] = [...history, { role: "user", content: text, display: displayText }];
@@ -1314,7 +1350,8 @@ function startViewer() {
   if (narrow.matches) {
     runtime.studyOpen = false;
     runtime.chatOpen = false;
-    runtime.practiceOpen = false;
+    // ホームの「演習に進む」(?panel=practice)で来たときは、スマホでも演習を開いて始める
+    runtime.practiceOpen = requestedPanel === "practice";
   }
   // ホームから記事を指定して開いたとき(/read?tab=…&article=…)は、その記事を出す
   const requestedArticle = new URL(window.location.href).searchParams.get("article");
@@ -1332,7 +1369,7 @@ function startViewer() {
     currentArticle() {
       const article = currentArticle();
       return article
-        ? { app: runtime.currentApp, date: runtime.date, article_id: article.article_id, title: article.title }
+        ? { app: appOf(article), date: runtime.date, article_id: article.article_id, title: article.title }
         : null;
     },
   };
