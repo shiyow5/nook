@@ -1,13 +1,19 @@
 import inspect
 import os
-import time
 import traceback
 from dataclasses import dataclass
 
 import requests
 from bs4 import BeautifulSoup
 
+from nook.services.collect_window import (
+    collect_window_days,
+    max_articles_per_tab,
+    round_robin,
+    take_top,
+)
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -30,7 +36,8 @@ _MARKDOWN_FORMAT = """
 
 
 class Config:
-    url_format = "https://github.com/trending/{language}?since=daily"
+    # 週 1 回の収集なので週間ランキングを使う(#85)
+    url_format = "https://github.com/trending/{language}?since={since}"
     summary_index_s3_key_format = "github_trending/{date}.md"
     readme_max_chars = 15000  # Added: Max characters for README content
 
@@ -67,25 +74,68 @@ class GithubTrending:
         self._client = create_client()
 
     def __call__(self) -> None:
-        markdowns = []
-        for language in self._languages:
-            try:
-                new_repositories = self._retrieve_repositories(
-                    Config.url_format.format(language=language),
-                )
-                markdowns += [
-                    self._stylize_repository_info(repository)
-                    for repository in new_repositories
+        # 言語ごとのページの取得、README の取得と要約を上限つきで並行に行う。
+        # 並びは言語の順・ランキングの順のまま(#84)
+        repositories_per_language = bounded_map(
+            self._repositories_for_language, self._languages
+        )
+        # 週間ランキングの順位を、言語を順に回して 1 位、2 位…と並べ、上位 N 本だけを
+        # 要約する。複数の言語に出るリポジトリは 1 つにまとめる(#85)
+        seen: set[str] = set()
+        ranked: list[tuple[int, int, Repository]] = []
+        for language_index, rank, repository in round_robin(
+            [
+                [
+                    (language_index, rank, repository)
+                    for rank, repository in enumerate(repositories)
                 ]
-                time.sleep(1)
-            except Exception as e:
-                print(f"Error processing language {language}: {e}")
-                traceback.print_exc()
+                for language_index, repositories in enumerate(repositories_per_language)
+            ]
+        ):
+            if repository.name in seen:
                 continue
+            seen.add(repository.name)
+            ranked.append((language_index, rank, repository))
+        selected = take_top(
+            ranked,
+            lambda candidate: self._enrich_repository(candidate[2]),
+            max_articles_per_tab(),
+        )
+        # 表示は言語の順・ランキングの順にまとめる
+        selected.sort(key=lambda pair: ranked[pair[0]][:2])
+        markdowns = [
+            self._stylize_repository_info(repository) for _, repository in selected
+        ]
         self._store_summaries(markdowns)
 
+    def _repositories_for_language(self, language: str) -> list[Repository]:
+        try:
+            return self._retrieve_repositories(
+                Config.url_format.format(
+                    language=language, since=trending_since(collect_window_days())
+                ),
+            )
+        except Exception as e:
+            print(f"Error processing language {language}: {e}")
+            traceback.print_exc()
+            return []
+
+    def _enrich_repository(self, repo: Repository) -> Repository:
+        """README を読み、要約を `repo` に入れる。失敗しても repo は返す(要約なしで載せる)。"""
+        try:
+            print(f"Processing repository: {repo.name}")
+            print(f"  Fetching README for {repo.name}...")
+            repo.readme_content = self._fetch_readme(repo.link)
+            self._storage.write_source_text(repo.link, repo.readme_content)
+            print(f"  Summarizing {repo.name}...")
+            repo.summary = self._summarize_repository(repo)
+        except Exception as e:
+            print(f"Error processing repository {repo.name}: {e}")
+            traceback.print_exc()
+        return repo
+
     def _retrieve_repositories(self, url: str) -> list[Repository]:
-        response = requests.get(url)
+        response = requests.get(url, timeout=30)
         soup = BeautifulSoup(response.text, "html.parser")
 
         repositories = []
@@ -133,20 +183,6 @@ class GithubTrending:
                     stars=stars,
                 ),
             )
-
-        # Fetch README and Summarize each repository
-        for repo in repositories:
-            print(f"Processing repository: {repo.name}")
-            # Fetch README
-            print(f"  Fetching README for {repo.name}...")
-            repo.readme_content = self._fetch_readme(repo.link)
-            self._storage.write_source_text(repo.link, repo.readme_content)
-            time.sleep(1)  # Sleep after fetching README
-
-            # Summarize
-            print(f"  Summarizing {repo.name}...")
-            repo.summary = self._summarize_repository(repo)
-            time.sleep(2)  # Sleep after summarizing
 
         return repositories
 
@@ -324,3 +360,12 @@ class GithubTrending:
             ```
             """,
         )
+
+
+def trending_since(window_days: int) -> str:
+    """GitHub Trending の期間(daily / weekly / monthly)を収集の期間に合わせて選ぶ。"""
+    if window_days <= 1:
+        return "daily"
+    if window_days <= 7:
+        return "weekly"
+    return "monthly"

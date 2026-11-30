@@ -81,7 +81,7 @@ def test_paper_id_retriever_reads_hugging_face_api_payload(monkeypatch) -> None:
         lambda message, *args, **kwargs: warnings.append(message),
     )
 
-    papers = paper_service.PaperIdRetriever().retrieve_from_hugging_face()
+    papers = paper_service.PaperIdRetriever().retrieve_from_hugging_face(window_days=1)
 
     assert requested["url"] == "https://huggingface.co/api/papers?date=2026-04-11"
     assert requested["timeout"] == 30
@@ -244,31 +244,11 @@ def test_paper_summarizer_stores_rendered_markdown(monkeypatch) -> None:
                 paper_service.HuggingFacePaper(arxiv_id="2345.67890", upvotes=12),
             ]
 
-    class DummyExecutor:
-        def __init__(self, *, max_workers: int) -> None:
-            self.max_workers = max_workers
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb) -> bool:
-            _ = exc_type, exc, tb
-            return False
-
-        def map(self, fn, iterable):
-            return [fn(item) for item in iterable]
-
     monkeypatch.setattr(paper_service, "create_client", lambda **kwargs: DummyClient())
     monkeypatch.setattr(paper_service, "CollectorStorage", DummyCollectorStorage)
     monkeypatch.setattr(paper_service, "build_storage_backend", lambda env: object())
     monkeypatch.setattr(paper_service.arxiv, "Client", lambda: object())
     monkeypatch.setattr(paper_service, "PaperIdRetriever", DummyPaperIdRetriever)
-    monkeypatch.setattr(
-        paper_service.concurrent.futures,
-        "ThreadPoolExecutor",
-        DummyExecutor,
-    )
-    monkeypatch.setattr(paper_service, "tqdm", lambda iterable, **kwargs: iterable)
 
     summarizer = paper_service.PaperSummarizer()
     monkeypatch.setattr(

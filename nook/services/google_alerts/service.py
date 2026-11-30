@@ -3,7 +3,7 @@ import os
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -11,6 +11,12 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
+from nook.services.collect_window import (
+    max_articles_per_tab,
+    round_robin,
+    take_top,
+    window_start,
+)
 from nook.services.collector_storage import CollectorStorage
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
@@ -28,7 +34,6 @@ _MARKDOWN_FORMAT = """
 class Config:
     google_alerts_max_entries_per_day = 20  # Limit entries per alert per day
     summary_index_s3_key_format = "google_alerts/{date}.md"
-    threshold_days = 1
 
     @classmethod
     def load_alerts(cls) -> list[dict[str, str]]:
@@ -58,80 +63,102 @@ class GoogleAlerts:  # Changed class name
             backend=build_storage_backend(os.environ),
         )
         self._alerts = Config.load_alerts()  # Changed variable name and loading method
-        self._threshold = datetime.now() - timedelta(days=Config.threshold_days)
+        # 週 1 回の収集なので、既定では直近 7 日の記事を対象にする(#85)
+        self._threshold = window_start()
 
     def __call__(self) -> None:
-        all_markdowns = []
-        for alert in self._alerts:
-            alert_name = alert.get("name", "Unknown Alert")
-            alert_url = alert.get("url")
-            if not alert_url:
-                print(f"Skipping alert '{alert_name}' due to missing URL.")
-                continue
-
-            print(f"Processing alert: {alert_name} ({alert_url})")
-            try:
-                feed_parser: feedparser.FeedParserDict = feedparser.parse(alert_url)
-                if feed_parser.bozo:
-                    print(
-                        f"Warning: Feed for '{alert_name}' may be ill-formed. Bozo exception: {feed_parser.bozo_exception}",
-                    )
-
-                entries = self._filter_entries(feed_parser)
-                if len(entries) > Config.google_alerts_max_entries_per_day:
-                    print(
-                        f"Limiting entries for '{alert_name}' from {len(entries)} to {Config.google_alerts_max_entries_per_day}",
-                    )
-                    entries = entries[: Config.google_alerts_max_entries_per_day]
-
-                alert_markdowns = []
-                for entry in entries:
-                    redirect_url = entry.get("link")
-                    if not redirect_url:
-                        print(f"Skipping entry in '{alert_name}' due to missing link.")
-                        continue
-
-                    # Extract the actual article URL from the redirect URL's 'url' query parameter
-                    try:
-                        parsed_url = urlparse(redirect_url)
-                        query_params = parse_qs(parsed_url.query)
-                        article_url = query_params.get("url", [None])[0]
-                        if not article_url:
-                            print(
-                                f"Could not extract actual URL from redirect link: {redirect_url}",
-                            )
-                            continue
-                    except Exception as parse_e:
-                        print(f"Error parsing redirect URL {redirect_url}: {parse_e}")
-                        continue
-
-                    # Sometimes the title might be missing or empty
-                    title = entry.get("title", "No Title Provided")
-
-                    try:
-                        article = self._retrieve_article(
-                            article_url,
-                            alert_name=alert_name,
-                            title=title,
-                        )
-                        article.summary = self._summarize_article(article)
-                        alert_markdowns.append(self._stylize_article(article))
-                    except Exception as e:
-                        print(
-                            f"Failed to process entry '{title}' ({article_url}) for alert '{alert_name}': {e}",
-                        )
-                    time.sleep(2)  # Keep delay between API calls
-
-                all_markdowns.extend(alert_markdowns)
-
-            except Exception as e:
-                print(f"Error processing feed for alert '{alert_name}': {e}")
-                traceback.print_exc()
+        # 記事の取得と要約を上限つきで並行に行い、並びはアラートの順のままにする(#84)
+        candidates_per_alert = [
+            [
+                (alert_index, position, candidate)
+                for position, candidate in enumerate(self._alert_candidates(alert))
+            ]
+            for alert_index, alert in enumerate(self._alerts)
+        ]
+        # アラートを順に回して新しい記事から 1 本ずつ選び、上限は要約の前に当てる(#85)
+        ranked = round_robin(candidates_per_alert)
+        selected = take_top(
+            ranked,
+            lambda candidate: self._process_candidate(candidate[2]),
+            max_articles_per_tab(),
+        )
+        # 表示はアラートの順・各アラートの新しい順にまとめる
+        selected.sort(key=lambda pair: ranked[pair[0]][:2])
+        all_markdowns = [markdown for _, markdown in selected]
 
         if all_markdowns:
             self._store_summaries(all_markdowns)
         else:
             print("No new alert entries found to store.")
+
+    def _alert_candidates(self, alert: dict[str, str]) -> list[tuple[str, str, str]]:
+        """1 つのアラートから (記事の URL, アラート名, 題名) を取り出す。"""
+        alert_name = alert.get("name", "Unknown Alert")
+        alert_url = alert.get("url")
+        if not alert_url:
+            print(f"Skipping alert '{alert_name}' due to missing URL.")
+            return []
+
+        print(f"Processing alert: {alert_name} ({alert_url})")
+        try:
+            feed_parser: feedparser.FeedParserDict = feedparser.parse(alert_url)
+            if feed_parser.bozo:
+                print(
+                    f"Warning: Feed for '{alert_name}' may be ill-formed. Bozo exception: {feed_parser.bozo_exception}",
+                )
+
+            entries = self._filter_entries(feed_parser)
+            if len(entries) > Config.google_alerts_max_entries_per_day:
+                print(
+                    f"Limiting entries for '{alert_name}' from {len(entries)} to {Config.google_alerts_max_entries_per_day}",
+                )
+                entries = entries[: Config.google_alerts_max_entries_per_day]
+        except Exception as e:
+            print(f"Error processing feed for alert '{alert_name}': {e}")
+            traceback.print_exc()
+            return []
+
+        candidates: list[tuple[str, str, str]] = []
+        for entry in entries:
+            redirect_url = entry.get("link")
+            if not redirect_url:
+                print(f"Skipping entry in '{alert_name}' due to missing link.")
+                continue
+
+            # Extract the actual article URL from the redirect URL's 'url' query parameter
+            try:
+                parsed_url = urlparse(redirect_url)
+                query_params = parse_qs(parsed_url.query)
+                article_url = query_params.get("url", [None])[0]
+                if not article_url:
+                    print(
+                        f"Could not extract actual URL from redirect link: {redirect_url}",
+                    )
+                    continue
+            except Exception as parse_e:
+                print(f"Error parsing redirect URL {redirect_url}: {parse_e}")
+                continue
+
+            # Sometimes the title might be missing or empty
+            title = entry.get("title", "No Title Provided")
+            candidates.append((article_url, alert_name, title))
+        return candidates
+
+    def _process_candidate(self, candidate: tuple[str, str, str]) -> str | None:
+        article_url, alert_name, title = candidate
+        try:
+            article = self._retrieve_article(
+                article_url,
+                alert_name=alert_name,
+                title=title,
+            )
+            article.summary = self._summarize_article(article)
+            return self._stylize_article(article)
+        except Exception as e:
+            print(
+                f"Failed to process entry '{title}' ({article_url}) for alert '{alert_name}': {e}",
+            )
+            return None
 
     def _filter_entries(
         self,

@@ -1,12 +1,13 @@
 import inspect
 import os
-import time
 from dataclasses import dataclass, field
 from typing import Literal
 
 import praw
 
+from nook.services.collect_window import collect_window_days, max_articles_per_tab
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.reddit_explorer.summary_schema import (
@@ -65,22 +66,29 @@ class RedditExplorer:
         self._subreddits = Config.load_subreddits()
 
     def __call__(self) -> None:
-        markdowns = []
-        posts = self._collect_posts()
-        for post in self._sort_posts_by_upvotes(posts):
+        # 期間内の上位の投稿を subreddit ごとに集め、スコアの高い順に上位 N 本だけを
+        # 扱う。上限はコメントの取得と要約の前に当てる(#85)
+        posts = self._sort_posts_by_upvotes(self._collect_posts())[
+            : max_articles_per_tab()
+        ]
+        # PRAW はスレッドセーフではないので、Reddit への問い合わせは順に行う。
+        # 待ちは PRAW がレート制限に合わせて入れる(#84)
+        for post in posts:
             post.comments = self._retrieve_top_comments_of_post(post.id)
             # Workers からは reddit.com を読めないので、チャット用に本文とコメントを残す(#34)
             self._storage.write_source_text(post.permalink, _source_text(post))
-            post.summary = self._summarize_reddit_post(post)
-            markdowns.append(self._stylize_post(post))
-            time.sleep(5)
-
+        # 要約だけを上限つきで並行に行う。並びは upvotes の順のまま
+        markdowns = bounded_map(self._summarize_and_stylize, posts)
         self._store_summaries(markdowns)
+
+    def _summarize_and_stylize(self, post: RedditPost) -> str:
+        post.summary = self._summarize_reddit_post(post)
+        return self._stylize_post(post)
 
     def _collect_posts(self) -> list[RedditPost]:
         posts: list[RedditPost] = []
         for subreddit in self._subreddits:
-            posts.extend(self._retrieve_hot_posts(subreddit))
+            posts.extend(self._retrieve_top_posts(subreddit))
         return posts
 
     def _sort_posts_by_upvotes(self, posts: list[RedditPost]) -> list[RedditPost]:
@@ -91,14 +99,18 @@ class RedditExplorer:
         if not wrote:
             print("No summaries to store.")
 
-    def _retrieve_hot_posts(
+    def _retrieve_top_posts(
         self, subreddit: str, limit: int | None = None
     ) -> list[RedditPost]:
+        """収集の期間(既定 7 日)にスコアの高かった投稿を取る(#85)。"""
         if limit is None:
             limit = Config.reddit_top_posts_limit
 
         posts = []
-        for post in self._reddit.subreddit(subreddit).hot(limit=limit):
+        top_posts = self._reddit.subreddit(subreddit).top(
+            time_filter=reddit_time_filter(collect_window_days()), limit=limit
+        )
+        for post in top_posts:
             post_type = self.__judge_post_type(post)
 
             url = self._get_video_url(post) if post_type == "video" else post.url
@@ -256,3 +268,14 @@ def _source_text(post: RedditPost) -> str:
         f"上位のコメント:\n{comments}" if comments else "",
     ]
     return "\n\n".join(part for part in parts if part.strip())
+
+
+def reddit_time_filter(window_days: int) -> str:
+    """Reddit の top の期間(day / week / month / year)を収集の期間に合わせて選ぶ。"""
+    if window_days <= 1:
+        return "day"
+    if window_days <= 7:
+        return "week"
+    if window_days <= 31:
+        return "month"
+    return "year"

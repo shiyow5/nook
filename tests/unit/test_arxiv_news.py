@@ -113,7 +113,8 @@ def test_tech_news_starts_without_processed_urls(
 
 def test_old_entries_are_still_dropped_by_threshold(collector) -> None:
     stale = _entry("https://arxiv.org/abs/2611.00005", "new")
-    stale["published_parsed"] = (datetime.now() - timedelta(days=3)).timetuple()
+    # 収集の期間(既定 7 日、#85)より古い記事は落とす
+    stale["published_parsed"] = (datetime.now() - timedelta(days=8)).timetuple()
 
     kept = collector._filter_entries(
         feedparser.FeedParserDict(entries=[stale]), ["KV cache"]

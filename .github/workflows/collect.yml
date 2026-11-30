@@ -62,6 +62,17 @@ jobs:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           # 同じ入力の要約は R2 の _state/llm_cache/ から再利用し、LLM を呼ばない(#2)
           NOOK_LLM_RESPONSE_CACHE: enabled
+          # collector はスレッドで同時に動かす(#84)。1 つの collector の中では記事の取得と
+          # 要約を最大 NOOK_COLLECTOR_WORKERS 本ずつ並行に行い、プロセス全体で Gemini を
+          # 同時に呼ぶのは NOOK_LLM_CONCURRENCY 本まで。429 / 5xx は間隔を広げて再試行する
+          NOOK_COLLECTOR_WORKERS: "4"
+          NOOK_LLM_CONCURRENCY: "8"
+          # 収集は週 1 回なので、各タブは直近 NOOK_COLLECT_WINDOW_DAYS 日の記事から上位
+          # NOOK_MAX_ARTICLES_PER_TAB 本を選んで要約する(#85)。上限は要約の前に当てるので、
+          # Gemini の呼び出しは 1 タブあたりこの本数(+ 本文が取れず差し替えた分)を超えない。
+          # 毎日の収集に戻すときは 1 日にする(戻し方は #87)
+          NOOK_COLLECT_WINDOW_DAYS: "7"
+          NOOK_MAX_ARTICLES_PER_TAB: "15"
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
           REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}

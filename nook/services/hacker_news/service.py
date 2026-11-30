@@ -2,13 +2,13 @@ import inspect
 import json
 import os
 import re
-import time
 from dataclasses import dataclass
 from typing import Any
 
 import requests
 from bs4 import BeautifulSoup
 
+from nook.services.collect_window import max_articles_per_tab, take_top, window_start
 from nook.services.collector_storage import CollectorStorage
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -78,9 +78,12 @@ class Config:
         "https://hacker-news.firebaseio.com/v0/topstories.json"
     )
     hacker_news_item_url = "https://hacker-news.firebaseio.com/v0/item/{story_id}.json"
-    hacker_news_num_top_stories = 30
+    # 期間内の投稿をスコア順に検索する API(Algolia)。points でも絞れる
+    hacker_news_search_url = "https://hn.algolia.com/api/v1/search"
+    # 要約する候補の数。上位 N 本(NOOK_MAX_ARTICLES_PER_TAB)が取れなかった分をここから埋める
+    hacker_news_num_top_stories = 50
     summary_index_s3_key_format = "hacker_news/{date}.md"
-    threshold_days = 1
+    min_score = 20
 
 
 @dataclass
@@ -155,59 +158,53 @@ class HackerNewsRetriever:
         list[Story]
             処理されたストーリーのリスト。
         """
-        top_story_ids = self._get_top_storie_ids()[: Config.hacker_news_num_top_stories]
+        # 期間内のスコアの高い順の候補から、上位 N 本を要約する。取れなかった投稿の分は
+        # 次の候補で埋める。上限は要約の前に当てる(#85)。取得と要約は並行に行う(#84)
+        ranked_ids = self._get_top_storie_ids()[: Config.hacker_news_num_top_stories]
+        selected = take_top(ranked_ids, self._build_story, max_articles_per_tab())
+        return [story for _, story in selected]
 
-        stories: list[Story] = []
-        for story_id in top_story_ids:
-            story_data = self._get_story(story_id)
-            # story_dataがNoneの場合や"score"がない場合はスキップ
-            if not story_data or "score" not in story_data:
-                print(f"Skipping story {story_id}: Invalid data")
-                continue
+    def _build_story(self, story_id: int) -> Story | None:
+        """1 本の投稿を取得して要約する。対象外なら None。"""
+        story_data = self._get_story(story_id)
+        # story_dataがNoneの場合や"score"がない場合はスキップ
+        if not story_data or "score" not in story_data:
+            print(f"Skipping story {story_id}: Invalid data")
+            return None
 
-            if story_data["score"] < 20:
-                continue
+        if story_data["score"] < Config.min_score:
+            return None
 
-            title = story_data.get("title", "No Title")
-            score = story_data["score"]
-            url = story_data.get("url")
-            hn_text = story_data.get("text")
-            summary = None
+        title = story_data.get("title", "No Title")
+        score = story_data["score"]
+        url = story_data.get("url")
+        hn_text = story_data.get("text")
+        summary = None
 
-            if hn_text:
-                # HN自体にテキストがある場合
-                cleaned_text = self._cleanse_text(hn_text)
-                if (
-                    100 < len(cleaned_text) < 10000
-                ):  # 長すぎる/短すぎるテキストは要約しない
-                    print(f"Summarizing HN text for story {story_id}: {title[:50]}...")
-                    summary = self._summarize_content(title, cleaned_text)
-                else:
-                    summary = cleaned_text  # 要約せず、クレンジングしたテキストを使用
-            elif url:
-                # URLのみの場合、リンク先の記事を要約
-                print(f"Retrieving and summarizing URL for story {story_id}: {url}")
-                summary = self._summarize_story_url(
-                    url, title, story_data.get("kids") or []
-                )
-                time.sleep(2)  # LLM API のレート制限対策
-
-            # summaryがNoneのままの場合（テキストもURLもなく要約できなかった、またはエラー発生）はスキップしない
-            # textフィールドには要約結果 or クレンジングされたHNテキスト or Noneが入る
-            stories.append(
-                Story(
-                    title=title,
-                    score=score,
-                    url=url,
-                    text=summary,  # HNテキストがあった場合はその要約orクレンジング結果、URLの場合は記事の要約
-                    story_id=story_id,
-                    image=self._page_images.get(url) if url else None,
-                )
+        if hn_text:
+            # HN自体にテキストがある場合
+            cleaned_text = self._cleanse_text(hn_text)
+            if 100 < len(cleaned_text) < 10000:  # 長すぎる/短すぎるテキストは要約しない
+                print(f"Summarizing HN text for story {story_id}: {title[:50]}...")
+                summary = self._summarize_content(title, cleaned_text)
+            else:
+                summary = cleaned_text  # 要約せず、クレンジングしたテキストを使用
+        elif url:
+            # URLのみの場合、リンク先の記事を要約
+            print(f"Retrieving and summarizing URL for story {story_id}: {url}")
+            summary = self._summarize_story_url(
+                url, title, story_data.get("kids") or []
             )
-            # 処理の間に短い待機を入れる（API制限回避）
-            time.sleep(0.5)
 
-        return stories
+        # textフィールドには要約結果 or クレンジングされたHNテキスト or Noneが入る
+        return Story(
+            title=title,
+            score=score,
+            url=url,
+            text=summary,
+            story_id=story_id,
+            image=self._page_images.get(url) if url else None,
+        )
 
     def _fetch_article_text(self, url: str) -> tuple[str, str | None]:
         """リンク先の本文を取る。読めなかったときは (途中まで取れた本文, 日本語の理由) を返す。"""
@@ -298,6 +295,49 @@ class HackerNewsRetriever:
             return "要約の作成に失敗しました。元記事を開いて確認してください。"
 
     def _get_top_storie_ids(self) -> list[int]:
+        """期間内の投稿の ID をスコアの高い順に返す。検索 API が使えなければ今のトップ。"""
+        ids = self._get_window_story_ids()
+        if ids:
+            return ids
+        print("Falling back to the current top stories.")
+        return self._get_current_top_story_ids()
+
+    def _get_window_story_ids(self) -> list[int]:
+        """HN の検索 API(Algolia)で、直近の期間に投稿されたスコア上位の ID を取る(#85)。
+
+        Firebase の topstories は「今」のトップしか返さないので、週 1 回の収集では
+        1 週間分を見られる検索 API を使う。スコアの高い順に並べ直して返す。
+        """
+        since = int(window_start().timestamp())
+        try:
+            response = requests.get(
+                Config.hacker_news_search_url,
+                params={
+                    "tags": "story",
+                    "numericFilters": f"created_at_i>{since},points>={Config.min_score}",
+                    "hitsPerPage": Config.hacker_news_num_top_stories,
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+            hits = response.json().get("hits", [])
+        except (requests.exceptions.RequestException, ValueError) as e:
+            print(f"Error searching stories in the window: {e}")
+            return []
+        ranked = sorted(
+            (hit for hit in hits if isinstance(hit, dict)),
+            key=lambda hit: hit.get("points") or 0,
+            reverse=True,
+        )
+        ids: list[int] = []
+        for hit in ranked:
+            try:
+                ids.append(int(hit["objectID"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return ids
+
+    def _get_current_top_story_ids(self) -> list[int]:
         """Hacker News のトップストーリーIDリストを取得する。"""
         try:
             response = requests.get(

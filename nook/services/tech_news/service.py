@@ -4,7 +4,7 @@ import re
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -13,8 +13,16 @@ import requests
 from bs4 import BeautifulSoup
 from pydantic import BaseModel
 
+from nook.services.collect_window import (
+    max_articles_per_tab,
+    newest_first,
+    round_robin,
+    take_top,
+    window_start,
+)
 from nook.services.collector_settings import RssSettings, load_settings
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -45,7 +53,6 @@ class FeedConfig(BaseModel):
 class Config:
     max_entries_per_feed = 10
     summary_index_s3_key_format = "tech_news/{date}.md"
-    threshold_days = 1
     max_chars = 25000
 
     @classmethod
@@ -72,6 +79,20 @@ class Article:
     summary: str = field(init=False)
 
 
+@dataclass(frozen=True)
+class _Candidate:
+    """要約する候補の記事。並べ替えに使うフィードの順番と、フィード内の順番を持つ。"""
+
+    feed_index: int
+    position: int
+    entry: dict[str, Any]
+    feed_name: str
+
+    @property
+    def sort_key(self) -> tuple[int, int]:
+        return (self.feed_index, self.position)
+
+
 class TechNews:
     SERVICE_NAME = "tech_news"
 
@@ -81,7 +102,8 @@ class TechNews:
             service_name=self.SERVICE_NAME,
             backend=build_storage_backend(os.environ),
         )
-        self._threshold = datetime.now() - timedelta(days=Config.threshold_days)
+        # 週 1 回の収集なので、既定では直近 7 日の記事を対象にする(#85)
+        self._threshold = window_start()
         rss_settings = self._rss_settings()
         if rss_settings is None:
             self._feeds = Config.load_feeds(self.SERVICE_NAME)
@@ -98,9 +120,32 @@ class TechNews:
         return settings.rss.get(self.SERVICE_NAME) if settings else None
 
     def __call__(self) -> None:
-        markdowns = []
-        processed_urls = self._initially_processed_urls()
-        for feed_config in self._feeds:
+        # フィードの取得、記事の取得と要約を上限つきで並行に行う(#84)
+        entries_per_feed = bounded_map(self._fetch_feed_entries, self._feeds)
+        candidates_per_feed = self._dedupe_entries(
+            [
+                [
+                    _Candidate(
+                        feed_index, position, entry, feed_config.feed_name_display
+                    )
+                    for position, entry in enumerate(entries)
+                ]
+                for feed_index, (feed_config, entries) in enumerate(
+                    zip(self._feeds, entries_per_feed, strict=True)
+                )
+            ]
+        )
+        # スコアのない RSS なので、フィードを順に回して新しい記事から 1 本ずつ選び、
+        # 1 つのフィードでタブが埋まらないようにする。上限は要約の前に当てる(#85)
+        ranked = round_robin(candidates_per_feed)
+        selected = take_top(ranked, self._process_entry, max_articles_per_tab())
+        # 表示はフィードの順・各フィードの新しい順にまとめる
+        selected.sort(key=lambda pair: ranked[pair[0]].sort_key)
+        self._store_summaries([markdown for _, markdown in selected])
+
+    def _fetch_feed_entries(self, feed_config: FeedConfig) -> list[dict[str, Any]]:
+        """1 つのフィードから、期間内でキーワードに合う記事を上限まで取り出す。"""
+        try:
             print(f"Processing feed: {feed_config.name} ({feed_config.url})")
             feed_parser: feedparser.FeedParserDict = feedparser.parse(
                 feed_config.url,
@@ -118,6 +163,8 @@ class TechNews:
                         f"Manual parsing found {len(entries)} entries for {feed_config.name}"
                     )
 
+            # 上限で切る前に新しい順にする(期間が 7 日に広がったので古い記事も入る)
+            entries = newest_first(entries)
             if len(entries) > self._max_entries_per_feed:
                 print(
                     f"Limiting entries for {feed_config.name} from {len(entries)} to {self._max_entries_per_feed}",
@@ -125,31 +172,44 @@ class TechNews:
                 entries = entries[: self._max_entries_per_feed]
 
             print(f"Found {len(entries)} relevant entries for {feed_config.name}.")
-            for entry in entries:
-                try:
-                    url = entry.get("link", "").split("?")[0]
-                    if url in processed_urls:
-                        print(f"Skipping already processed article: {url}")
-                        continue
+            return entries
+        except Exception as e:
+            print(f"Error processing feed {feed_config.name}: {e}")
+            traceback.print_exc()
+            return []
 
-                    article = self._retrieve_article(
-                        entry,
-                        feed_name=feed_config.feed_name_display,
-                    )
-                    if not article:
-                        continue
+    def _dedupe_entries(
+        self, candidates_per_feed: list[list["_Candidate"]]
+    ) -> list[list["_Candidate"]]:
+        """同じ URL の記事は最初の 1 本だけ残す。他の collector で処理済みの URL も除く。"""
+        processed_urls = self._initially_processed_urls()
+        unique_per_feed: list[list[_Candidate]] = []
+        for candidates in candidates_per_feed:
+            unique: list[_Candidate] = []
+            for candidate in candidates:
+                url = candidate.entry.get("link", "").split("?")[0]
+                if url in processed_urls:
+                    print(f"Skipping already processed article: {url}")
+                    continue
+                processed_urls.add(url)
+                unique.append(candidate)
+            unique_per_feed.append(unique)
+        return unique_per_feed
 
-                    processed_urls.add(article.url)
-                    self._storage.write_source_text(article.url, article.text)
-
-                    article.summary = self._summarize_article(article)
-                    markdowns.append(self._stylize_article(article))
-                    time.sleep(2)
-                except Exception as e:
-                    print(f"Error processing entry {entry.get('link', 'N/A')}: {e}")
-                    traceback.print_exc()
-
-        self._store_summaries(markdowns)
+    def _process_entry(self, candidate: "_Candidate") -> str | None:
+        """記事を取得して要約し、Markdown にする。失敗したら None。"""
+        entry, feed_name = candidate.entry, candidate.feed_name
+        try:
+            article = self._retrieve_article(entry, feed_name=feed_name)
+            if not article:
+                return None
+            self._storage.write_source_text(article.url, article.text)
+            article.summary = self._summarize_article(article)
+            return self._stylize_article(article)
+        except Exception as e:
+            print(f"Error processing entry {entry.get('link', 'N/A')}: {e}")
+            traceback.print_exc()
+            return None
 
     def _initially_processed_urls(self) -> set[str]:
         """実行開始時点で処理済みとみなす URL。subclass が他の collector との重複除外に使う。"""
