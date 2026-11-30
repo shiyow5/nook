@@ -343,3 +343,67 @@ def test_paper_summarizer_removes_seen_and_duplicate_papers_without_losing_order
         "2345.67890",
         "4567.89012",
     ]
+
+
+def test_paper_summarizer_skips_papers_missing_from_arxiv(monkeypatch) -> None:
+    """1 本が arXiv で見つからなくても、ほかの論文は保存し、失敗した ID は次回に回す(#78)。"""
+    import nook.services.paper_summarizer.service as paper_service
+
+    stored: dict[str, object] = {}
+
+    class DummyCollectorStorage:
+        def __init__(self, *, service_name: str, backend: object) -> None:
+            pass
+
+        def read_state(self, key: str) -> str | None:
+            return None
+
+        def write_state(self, key: str, content: str) -> None:
+            stored["ids"] = content
+
+        def write_source_text(self, url: str | None, text: str | None) -> None:
+            pass
+
+        def write_daily_markdown(self, summaries: list[str]) -> bool:
+            stored["summaries"] = summaries
+            return True
+
+    class DummyPaperIdRetriever:
+        def retrieve_from_hugging_face(self):
+            return [
+                paper_service.HuggingFacePaper(arxiv_id="2611.00001", upvotes=9),
+                paper_service.HuggingFacePaper(arxiv_id="2611.00002", upvotes=5),
+            ]
+
+    class DummyResult:
+        title = "見つかる論文"
+        summary = "abstract"
+        entry_id = "https://arxiv.org/abs/2611.00002"
+
+    class DummyArxivClient:
+        def results(self, search):
+            return iter([] if search.id_list == ["2611.00001"] else [DummyResult()])
+
+    monkeypatch.setattr(
+        paper_service, "create_client", lambda *args, **kwargs: object()
+    )
+    monkeypatch.setattr(paper_service, "CollectorStorage", DummyCollectorStorage)
+    monkeypatch.setattr(paper_service, "build_storage_backend", lambda env: object())
+    monkeypatch.setattr(paper_service.arxiv, "Client", DummyArxivClient)
+    monkeypatch.setattr(paper_service, "PaperIdRetriever", DummyPaperIdRetriever)
+
+    summarizer = paper_service.PaperSummarizer()
+    monkeypatch.setattr(
+        summarizer,
+        "_fetch_paper_html",
+        lambda arxiv_id: ("<html></html>", "https://arxiv.org/html/x"),
+    )
+    monkeypatch.setattr(summarizer, "_summarize_paper_info", lambda info: "summary")
+    monkeypatch.setattr(
+        summarizer, "_stylize_paper_info", lambda info: f"# {info.title}"
+    )
+
+    summarizer()
+
+    assert stored["summaries"] == ["# 見つかる論文"]
+    assert stored["ids"] == "2611.00002"

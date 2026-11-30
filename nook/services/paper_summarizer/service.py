@@ -115,19 +115,32 @@ class PaperSummarizer:
 
         print(f"The number of new arXiv IDs: {len(new_arxiv_ids)}")
 
-        markdowns = []
         # Process papers concurrently because it takes longer than Lambda's timeout
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            markdowns = list(
+            results = list(
                 tqdm(
-                    executor.map(self._process_paper, new_arxiv_ids),
+                    executor.map(self._process_paper_safely, new_arxiv_ids),
                     total=len(new_arxiv_ids),
                     desc="Summarizing papers",
                 )
             )
 
-        self._save_arxiv_ids(new_arxiv_ids)
-        self._store_summaries(markdowns)
+        # 要約できなかった論文は処理済みに入れず、次回また試す(#78)
+        done = [
+            (arxiv_id, md)
+            for arxiv_id, md in zip(new_arxiv_ids, results, strict=True)
+            if md
+        ]
+        self._save_arxiv_ids([arxiv_id for arxiv_id, _ in done])
+        self._store_summaries([md for _, md in done])
+
+    def _process_paper_safely(self, arxiv_id: str) -> str | None:
+        """1 本の失敗で全体を止めない。理由はログに残す。"""
+        try:
+            return self._process_paper(arxiv_id)
+        except Exception:
+            logger.exception("Failed to process paper %s", arxiv_id)
+            return None
 
     def _process_paper(self, arxiv_id: str) -> str:
         paper_info = self._retrieve_paper_info(arxiv_id)
@@ -159,7 +172,9 @@ class PaperSummarizer:
             arxiv_id = id_or_url
 
         search = arxiv.Search(id_list=[arxiv_id])
-        info = next(self._arxiv.results(search))
+        info = next(self._arxiv.results(search), None)
+        if info is None:
+            raise LookupError(f"arXiv に論文が見つかりません: {arxiv_id}")
         html, html_url = self._fetch_paper_html(arxiv_id)
         return PaperInfo(
             title=info.title,
