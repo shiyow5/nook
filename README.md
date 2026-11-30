@@ -26,7 +26,7 @@
 | GitHub | `github_trending` | GitHub Trending(Python)の週間ランキングの上位 |
 | Papers | `paper_summarizer` | Hugging Face Daily Papers の期間内の各日分から upvotes 上位(本文を読んで要約し、論文タイトルの日本語訳も付ける) |
 | arXiv | `arxiv_news` | arXiv の cs.CL / cs.LG / cs.AI の新着から、KV キャッシュ・長文脈・推測的デコーディング・MCTS・強化学習などの語に一致した論文(各カテゴリ最大 10 本からカテゴリを順に回して選ぶ、Papers タブと重複しない。arXiv の RSS は最新の公開日の分しか載せないので、期間を広げても対象は直近の 1 日分) |
-| Reddit | `reddit_explorer` | r/LocalLLaMA の期間内(週間)のスコア上位 |
+| Reddit | `reddit_explorer` | r/LocalLLaMA の期間内(週間)のスコア上位。API が使えず RSS も終わったため、既定でオフ(#94) |
 
 右上の歯車から開く設定画面では、予定実行で収集するタブのオンとオフを国内・海外・論文に分けて切り替えられます。国内、News、arXiv の 3 タブは、フィードの追加と削除、キーワード、1 フィードあたりの件数の上限も画面で変えられ、保存した内容は次回の収集から使われます。フィードは 1 行ずつ表示名・サイト・キーワードの要約を並べ、押した行だけが開いて編集できます。上のボタンでタブを切り替え、絞り込み欄でフィードを探せます(#92)。設定は R2 に保存し、変えていない部分は `configs/<collector>/feed.toml` の値をそのまま使います。TOML を直接編集してもかまいません。`keywords` を書いたフィードは、タイトルや本文に一致した記事だけを残します。日本語を含む URL はパーセントエンコードして書いてください。
 

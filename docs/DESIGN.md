@@ -83,6 +83,7 @@ Nook は collector 群と viewer を `nook/services/` 配下のマイクロサ�
   - collector の core logic を持つ package。Lambda handler は置かず、設定は `configs/` から読む。
   - `paper_summarizer` は論文本文が大きいため、他 collector より長い LLM request timeout を使う。
   - `paper_summarizer` は Hugging Face papers API を収集の期間の各日分(既定 7 日)読み、`upvotes` で降順に並べ、既読 ID(期間の 2 倍、最低 7 日さかのぼる)を除いた上位 `NOOK_MAX_ARTICLES_PER_TAB` 本を処理する。
+  - 既定でオフの collector(#94): `collector_settings.py` の `DISABLED_BY_DEFAULT`(いまは reddit_explorer)は、設定画面で明示的にオン(`enabled: true`)にしない限り予定実行(apply)で動かさない。設定が保存されていないときも同じ。`defaults.json` の `disabled_by_default` で設定画面にも伝え、画面は既定と違うものだけを保存する。手動実行(publish)と再取得は指定どおり動かす。Reddit は API がネットワーク単位で止められ(#77)、RSS も 2026-11-13 で終わったため。
   - `reddit_explorer` は設定された subreddit 群から期間内の top の post を集約し、`upvotes` 降順の上位 `NOOK_MAX_ARTICLES_PER_TAB` 本を markdown 化する。
   - `tech_news` 系(tech_news / jp_tech_news)は記事ページの本文と RSS の本文(content か summary)を比べ、長い方を要約に使う。記事ページが Bot 確認のページを返すサイト(36Kr など、#9)でも、RSS に全文があれば要約できる。
 - `nook/services/jp_tech_news/service.py`

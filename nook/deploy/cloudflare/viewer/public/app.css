@@ -358,6 +358,7 @@ a.menu-item:hover, button.menu-item:hover { background: var(--bg); color: var(--
 .collector-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .collector-name { font-size: 15px; font-weight: 600; }
 .collector-desc { font-size: 13px; color: var(--text-muted); }
+.collector-note { font-size: 12px; color: var(--text-faint); }
 .switch {
   position: relative; flex: 0 0 auto; width: 52px; height: 30px; border: 0; border-radius: 999px;
   background: #a1a1aa; cursor: pointer;
