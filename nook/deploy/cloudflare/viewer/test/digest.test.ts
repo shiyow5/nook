@@ -144,13 +144,44 @@ describe("digest output parsers (#86)", () => {
       many,
     );
 
+    // 1 タブ 2 本までで埋まった 4 本に、制限を外した 5 本目(jp 3)を足し、AI の順位の順に並べる
     expect(parsed.picks.map((pick) => pick.key)).toEqual([
       "jp_tech_news:1",
       "jp_tech_news:2",
+      "jp_tech_news:3",
       "tech_news:4",
       "hacker_news:5",
-      "jp_tech_news:3",
     ]);
+  });
+
+  it("always includes one article from each of 国内・海外・論文, falling back to the top of the group (#98)", () => {
+    const many = new Map([
+      ["a1", "jp_tech_news:1"],
+      ["a2", "jp_tech_news:2"],
+      ["a3", "tech_news:3"],
+      ["a4", "hacker_news:4"],
+      ["a5", "tech_news:5"],
+      ["a6", "github_trending:6"],
+    ]);
+    const ranked = { picks: ["a1", "a2", "a3", "a4", "a5", "a6"].map((id) => ({ id, reason: `r ${id}` })) };
+
+    const withPaper = parseOverview(ranked, many, ["jp_tech_news:1", "paper_summarizer:p1", "paper_summarizer:p2"]);
+    const rankedPaper = parseOverview(
+      { picks: [...ranked.picks, { id: "a7", reason: "論文の理由" }] },
+      new Map([...many, ["a7", "arxiv_news:7"]]),
+      ["paper_summarizer:p1"],
+    );
+
+    expect(withPaper.picks.map((pick) => pick.key)).toEqual([
+      "jp_tech_news:1",
+      "jp_tech_news:2",
+      "tech_news:3",
+      "hacker_news:4",
+      "paper_summarizer:p1",
+    ]);
+    expect(withPaper.picks[4].reason).toBe("");
+    expect(rankedPaper.picks.map((pick) => pick.key)).toContain("arxiv_news:7");
+    expect(rankedPaper.picks.map((pick) => pick.key)).not.toContain("paper_summarizer:p1");
   });
 
   it("rejects an overview without any usable pick", () => {
@@ -465,8 +496,9 @@ describe("personalised picks (#86)", () => {
     expect(prompt).toContain("- 最近よく開くタブ: HN 2 本");
     expect(prompt).toContain("  - 先週読んだ HN の記事");
     expect(prompt).toContain("  - 保存した Rust の記事");
-    expect(prompt).toContain("(HN、人気: HN のポイント 688、タブ内 1/1 位) Show HN: a tiny database");
-    expect(prompt).toContain("Papers・arXiv など、論文のタブも含みます");
+    expect(prompt).toContain("(海外・HN、人気: HN のポイント 688、タブ内 1/1 位) Show HN: a tiny database");
+    expect(prompt).toContain("(国内) 国内の一本目");
+    expect(prompt).toContain("分類(国内・海外・論文)の記事を少なくとも 1 本ずつ");
     expect(prompt).toContain("国内の一本目");
     expect(prompt).not.toContain("国内の二本目");
   });

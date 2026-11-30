@@ -404,7 +404,8 @@ function renderPicks(data: HomeData): string {
             <span class="pick-title">${escapeHtml(pick.title)}</span>`
         : `            <span class="pick-title">${escapeHtml(pick.title)}</span>
             <span class="pick-lead">${escapeHtml(pick.lead)}</span>`;
-      const why = pick.reason ?? pick.note?.why ?? null;
+      // AI の順位に無く、分類を埋めるために足した記事(#98)は理由が空なので、一言要約の「なぜ大事か」を出す
+      const why = pick.reason || pick.note?.why || null;
       return `        <article ${cardAttributes(pick, "pick-card")}>
           <a class="pick-link" href="${escapeHtml(pick.href)}">
 ${pick.image ? `            <span class="pick-image">${thumbnailHtml(pick.image, "pick-thumb")}</span>\n` : ""}            <span class="pick-meta"><span class="pick-tab">${escapeHtml(pick.label)}</span><span class="pick-source">${escapeHtml(pick.source ?? "")}</span><span class="pick-minutes">${minutesLabel(pick)}</span></span>
