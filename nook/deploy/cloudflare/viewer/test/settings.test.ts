@@ -109,6 +109,14 @@ describe("settings API", () => {
     expect(state.defaults.collectors).toEqual(DEFAULTS.collectors);
     expect(state.settings.collectors.hacker_news.enabled).toBe(false);
     expect(state.tab_meta.jp_tech_news.label).toBe("国内");
+    // タップして編集する形(#92): タブはセグメント、追加フォームは最初は閉じている
+    expect(state.tab_group_order).toEqual(["国内", "海外", "論文"]);
+    expect(html).toContain('<nav class="settings-toc" aria-label="設定の目次">');
+    expect(html).toContain('<div id="rss-service" class="segment" role="tablist"');
+    expect(html).toContain('<input id="feed-filter" type="search"');
+    expect(html).toContain('<form id="feed-add" class="feed-add" hidden>');
+    expect(html).toContain("毎週月曜 6:17");
+    expect(html).not.toContain("毎朝");
   });
 
   it("links to the settings page from the reading page", async () => {

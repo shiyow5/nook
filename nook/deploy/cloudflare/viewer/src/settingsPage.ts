@@ -1,5 +1,5 @@
 // 設定画面(#7)。中身は /static/settings.js が #settings-state を元に組み立てる。
-import { COLLECTOR_NAMES, displayLabel, tabMeta } from "./content";
+import { COLLECTOR_NAMES, displayLabel, TAB_GROUP_ORDER, tabMeta } from "./content";
 import { serializeStateForScript } from "./page";
 import { RSS_SERVICES } from "./settings";
 import { ICON_URL, icon, iconButtonAttributes, iconSprite } from "./icons";
@@ -16,6 +16,7 @@ export function renderSettingsHtml(
     defaults: state.defaults,
     settings: state.settings,
     rss_services: RSS_SERVICES,
+    tab_group_order: TAB_GROUP_ORDER,
     tab_meta: Object.fromEntries(names.map((name) => [name, { label: displayLabel(name), ...tabMeta(name) }])),
   };
   return `<!DOCTYPE html>
@@ -41,36 +42,50 @@ export function renderSettingsHtml(
     </a>
   </header>
   <main class="settings-main">
+    <nav class="settings-toc" aria-label="設定の目次">
+      <a href="#collectors-title">収集対象</a>
+      <a href="#feeds-title">フィードとキーワード</a>
+      <a href="#preferences-title">興味のある話題</a>
+    </nav>
     <section class="settings-card" aria-labelledby="collectors-title">
       <h2 id="collectors-title">収集対象</h2>
-      <p class="settings-note">毎週月曜 6:17 の収集で動かすタブを選びます。止めたタブも、記事一覧の「再取得」からは動かせます。</p>
+      <p class="settings-note">毎週月曜 6:17 の収集で動かすタブを選びます。止めたタブも、記事一覧の再取得のボタンからは動かせます。</p>
       <div id="collector-list" class="collector-list"></div>
     </section>
     <section class="settings-card" aria-labelledby="feeds-title">
-      <div class="settings-card-head">
-        <div>
-          <h2 id="feeds-title">フィードとキーワード</h2>
-          <p class="settings-note">キーワードを入れたフィードは、タイトルか本文に一致した記事だけを要約します。空なら全部の記事が対象です。</p>
-        </div>
-        <label class="settings-field">タブ
-          <select id="rss-service"></select>
-        </label>
+      <div>
+        <h2 id="feeds-title">フィードとキーワード</h2>
+        <p class="settings-note">フィードを押すと編集できます。キーワードを入れたフィードは、題名か本文に一致した記事だけを要約します。キーワードが無ければすべての記事が対象です。</p>
       </div>
-      <div class="settings-row">
-        <label class="settings-field">1 フィードあたりの上限
+      <div id="rss-service" class="segment" role="tablist" aria-label="タブを選ぶ"></div>
+      <div class="feed-toolbar">
+        <label class="feed-filter">
+          ${icon("search", 16)}
+          <span class="visually-hidden">フィードを絞り込む</span>
+          <input id="feed-filter" type="search" placeholder="フィード名・URL・キーワードで絞り込む" autocomplete="off">
+        </label>
+        <label class="feed-limit">1 フィードあたり最大
           <input id="rss-limit" type="number" min="1" max="50" step="1" inputmode="numeric">
+          本
         </label>
-        <button id="rss-reset" class="text-button" type="button">このタブを初期値に戻す</button>
       </div>
-      <div id="feed-list" class="feed-list"></div>
-      <form id="feed-add" class="feed-add">
+      <ul id="feed-list" class="feed-list"></ul>
+      <p id="feed-filter-empty" class="settings-note" hidden>当てはまるフィードはありません。</p>
+      <div class="feed-footer">
+        <button id="feed-add-open" class="text-button" type="button" aria-expanded="false" aria-controls="feed-add">＋ フィードを追加</button>
+        <button id="rss-reset" class="text-button is-quiet" type="button">このタブを初期値に戻す</button>
+      </div>
+      <form id="feed-add" class="feed-add" hidden>
         <label class="settings-field">表示名
           <input id="feed-add-name" type="text" maxlength="80" placeholder="例: Zenn 強化学習" required>
         </label>
         <label class="settings-field settings-field-wide">RSS の URL
           <input id="feed-add-url" type="url" maxlength="500" placeholder="https://zenn.dev/topics/.../feed" required>
         </label>
-        <button class="primary-button" type="submit">フィードを追加</button>
+        <div class="feed-add-actions">
+          <button id="feed-add-cancel" class="text-button" type="button">やめる</button>
+          <button class="primary-button" type="submit">追加する</button>
+        </div>
       </form>
     </section>
     <section id="preferences" class="settings-card" aria-labelledby="preferences-title">
