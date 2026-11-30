@@ -148,7 +148,7 @@ def test_reddit_explorer_stores_rendered_markdown(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         reddit_service.RedditExplorer,
-        "_retrieve_hot_posts",
+        "_retrieve_top_posts",
         lambda self, subreddit: (
             [
                 reddit_service.RedditPost(

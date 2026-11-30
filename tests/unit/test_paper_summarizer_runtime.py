@@ -81,7 +81,7 @@ def test_paper_id_retriever_reads_hugging_face_api_payload(monkeypatch) -> None:
         lambda message, *args, **kwargs: warnings.append(message),
     )
 
-    papers = paper_service.PaperIdRetriever().retrieve_from_hugging_face()
+    papers = paper_service.PaperIdRetriever().retrieve_from_hugging_face(window_days=1)
 
     assert requested["url"] == "https://huggingface.co/api/papers?date=2026-04-11"
     assert requested["timeout"] == 30

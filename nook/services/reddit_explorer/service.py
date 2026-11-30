@@ -5,6 +5,7 @@ from typing import Literal
 
 import praw
 
+from nook.services.collect_window import collect_window_days, max_articles_per_tab
 from nook.services.collector_storage import CollectorStorage
 from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
@@ -65,7 +66,11 @@ class RedditExplorer:
         self._subreddits = Config.load_subreddits()
 
     def __call__(self) -> None:
-        posts = self._sort_posts_by_upvotes(self._collect_posts())
+        # 期間内の上位の投稿を subreddit ごとに集め、スコアの高い順に上位 N 本だけを
+        # 扱う。上限はコメントの取得と要約の前に当てる(#85)
+        posts = self._sort_posts_by_upvotes(self._collect_posts())[
+            : max_articles_per_tab()
+        ]
         # PRAW はスレッドセーフではないので、Reddit への問い合わせは順に行う。
         # 待ちは PRAW がレート制限に合わせて入れる(#84)
         for post in posts:
@@ -83,7 +88,7 @@ class RedditExplorer:
     def _collect_posts(self) -> list[RedditPost]:
         posts: list[RedditPost] = []
         for subreddit in self._subreddits:
-            posts.extend(self._retrieve_hot_posts(subreddit))
+            posts.extend(self._retrieve_top_posts(subreddit))
         return posts
 
     def _sort_posts_by_upvotes(self, posts: list[RedditPost]) -> list[RedditPost]:
@@ -94,14 +99,18 @@ class RedditExplorer:
         if not wrote:
             print("No summaries to store.")
 
-    def _retrieve_hot_posts(
+    def _retrieve_top_posts(
         self, subreddit: str, limit: int | None = None
     ) -> list[RedditPost]:
+        """収集の期間(既定 7 日)にスコアの高かった投稿を取る(#85)。"""
         if limit is None:
             limit = Config.reddit_top_posts_limit
 
         posts = []
-        for post in self._reddit.subreddit(subreddit).hot(limit=limit):
+        top_posts = self._reddit.subreddit(subreddit).top(
+            time_filter=reddit_time_filter(collect_window_days()), limit=limit
+        )
+        for post in top_posts:
             post_type = self.__judge_post_type(post)
 
             url = self._get_video_url(post) if post_type == "video" else post.url
@@ -259,3 +268,14 @@ def _source_text(post: RedditPost) -> str:
         f"上位のコメント:\n{comments}" if comments else "",
     ]
     return "\n\n".join(part for part in parts if part.strip())
+
+
+def reddit_time_filter(window_days: int) -> str:
+    """Reddit の top の期間(day / week / month / year)を収集の期間に合わせて選ぶ。"""
+    if window_days <= 1:
+        return "day"
+    if window_days <= 7:
+        return "week"
+    if window_days <= 31:
+        return "month"
+    return "year"

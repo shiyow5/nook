@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from gql import Client, gql
 from gql.transport.aiohttp import AIOHTTPTransport
 
+from nook.services.collect_window import collect_window_days, max_articles_per_tab
 from nook.services.collector_storage import CollectorStorage
 from nook.services.concurrency import bounded_map
 from nook.services.llm_client import create_client
@@ -135,6 +136,9 @@ class ProductHuntRetriever:
             # 投票数が一定数以上のものだけフィルタリング
             if node and node.get("votesCount", 0) >= Config.min_votes_threshold
         ]
+        # 投票数の多い順に上位 N 本だけを要約する。上限は要約の前に当てる(#85)
+        nodes.sort(key=lambda node: node.get("votesCount", 0), reverse=True)
+        nodes = nodes[: max_articles_per_tab()]
         # 要約は上限つきで並行に行う(LLM の呼び出しは同期なので別スレッドで)。
         # 決まった秒数の待ちはやめ、429 は LLM クライアントの再試行で受け止める(#84)
         products: list[Product] = await asyncio.to_thread(
@@ -201,21 +205,22 @@ class ProductHuntRetriever:
         """
         query = gql(query_string)
         now_utc = datetime.utcnow()
-        # Calculate start and end of the *previous* UTC day
+        # 収集の期間の始まりから昨日の終わり(UTC)まで
         today_start_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-        yesterday_start_utc = today_start_utc - timedelta(days=1)
-        yesterday_end_utc = today_start_utc - timedelta(
+        # 週 1 回の収集なので、既定では直近 7 日(UTC の日単位)の投稿を対象にする(#85)
+        window_start_utc = today_start_utc - timedelta(days=collect_window_days())
+        window_end_utc = today_start_utc - timedelta(
             microseconds=1
         )  # End of previous day
 
         variables = {
-            "postedAfter": yesterday_start_utc.isoformat() + "Z",
-            "postedBefore": yesterday_end_utc.isoformat() + "Z",
+            "postedAfter": window_start_utc.isoformat() + "Z",
+            "postedBefore": window_end_utc.isoformat() + "Z",
         }
 
         try:
             print(
-                f"Fetching daily top products from Product Hunt API (since {yesterday_start_utc.isoformat()}Z)..."
+                f"Fetching daily top products from Product Hunt API (since {window_start_utc.isoformat()}Z)..."
             )
             # Use await to execute the async query, passing query as positional arg
             data = await self._gql_client.execute_async(

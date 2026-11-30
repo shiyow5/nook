@@ -67,6 +67,12 @@ jobs:
           # 同時に呼ぶのは NOOK_LLM_CONCURRENCY 本まで。429 / 5xx は間隔を広げて再試行する
           NOOK_COLLECTOR_WORKERS: "4"
           NOOK_LLM_CONCURRENCY: "8"
+          # 収集は週 1 回なので、各タブは直近 NOOK_COLLECT_WINDOW_DAYS 日の記事から上位
+          # NOOK_MAX_ARTICLES_PER_TAB 本を選んで要約する(#85)。上限は要約の前に当てるので、
+          # Gemini の呼び出しは 1 タブあたりこの本数(+ 本文が取れず差し替えた分)を超えない。
+          # 毎日の収集に戻すときは 1 日にする(戻し方は #87)
+          NOOK_COLLECT_WINDOW_DAYS: "7"
+          NOOK_MAX_ARTICLES_PER_TAB: "15"
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
           REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}
