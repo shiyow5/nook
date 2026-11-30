@@ -12,8 +12,8 @@ const TERMS = { terms: [{ word: "KV キャッシュ", explanation: "生成済み
 const QUIZ = {
   questions: [1, 2, 3].map((n) => ({
     question: `問題 ${n}`,
-    choices: ["ア", "イ", "ウ", "エ"],
-    answer_index: n % 4,
+    correct_choice: `正解 ${n}`,
+    wrong_choices: ["ア", "イ", "ウ"],
     explanation: `解説 ${n}`,
   })),
 };
@@ -148,8 +148,38 @@ describe("study output parsers", () => {
     expect(parseTerms(many)).toHaveLength(6);
   });
 
-  it("rejects quizzes whose answer is outside the choices", () => {
-    const broken = { questions: [{ ...QUIZ.questions[0], answer_index: 4 }, QUIZ.questions[1], QUIZ.questions[2]] };
-    expect(() => parseQuiz(broken)).toThrow();
+  it("places the correct choice itself, so the answer always matches the choice text (#82)", () => {
+    const quiz = parseQuiz(QUIZ);
+
+    quiz.forEach((item, index) => {
+      expect(item.choices).toHaveLength(4);
+      expect(item.choices[item.answer_index]).toBe(`正解 ${index + 1}`);
+      expect([...item.choices].sort()).toEqual([`正解 ${index + 1}`, "ア", "イ", "ウ"].sort());
+    });
+    expect(parseQuiz(QUIZ)).toEqual(quiz);
+  });
+
+  it("spreads the correct position across questions", () => {
+    const many = {
+      questions: Array.from({ length: 3 }, (_, n) => ({ ...QUIZ.questions[0], question: `別の問題 ${n * 7}` })),
+    };
+    const positions = Array.from({ length: 40 }, (_, seed) =>
+      parseQuiz({ questions: many.questions.map((q) => ({ ...q, question: `${q.question}-${seed}` })) })[0].answer_index,
+    );
+
+    expect(new Set(positions).size).toBe(4);
+  });
+
+  it("rejects quizzes whose wrong choices repeat the correct one or are not three", () => {
+    const duplicate = { questions: [{ ...QUIZ.questions[0], wrong_choices: ["正解 1", "イ", "ウ"] }, QUIZ.questions[1], QUIZ.questions[2]] };
+    const short = { questions: [{ ...QUIZ.questions[0], wrong_choices: ["ア", "イ"] }, QUIZ.questions[1], QUIZ.questions[2]] };
+
+    expect(() => parseQuiz(duplicate)).toThrow();
+    expect(() => parseQuiz(short)).toThrow();
+  });
+
+  it("stores quizzes under a new key so old, possibly mismatched quizzes are not reused", () => {
+    expect(studyCacheKey("hacker_news", DAY, "article-1", "quiz")).toBe(`_state/study/hacker_news/${DAY}/article-1-quiz-v2.json`);
+    expect(studyCacheKey("hacker_news", DAY, "article-1", "terms")).toBe(`_state/study/hacker_news/${DAY}/article-1-terms.json`);
   });
 });

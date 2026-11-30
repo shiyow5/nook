@@ -18,8 +18,11 @@ const CHOICES = 4;
 /** 記事の Markdown はふつう数千字。プロンプトが膨らみすぎないよう上限を置く。 */
 const MAX_ARTICLE_CHARS = 20_000;
 
+/** 保存先の版。理解度チェックは出力の形を変えた(#82)ので、正解の位置がずれていた古い問題を使わない。 */
+const CACHE_VERSIONS: Partial<Record<StudyKind, string>> = { quiz: "-v2" };
+
 export function studyCacheKey(appName: string, day: string, articleId: string, kind: StudyKind): string {
-  return `_state/study/${appName}/${day}/${articleId}-${kind}.json`;
+  return `_state/study/${appName}/${day}/${articleId}-${kind}${CACHE_VERSIONS[kind] ?? ""}.json`;
 }
 
 const SCHEMAS: Record<"terms" | "quiz", unknown> = {
@@ -46,11 +49,12 @@ const SCHEMAS: Record<"terms" | "quiz", unknown> = {
           type: "OBJECT",
           properties: {
             question: { type: "STRING" },
-            choices: { type: "ARRAY", items: { type: "STRING" } },
-            answer_index: { type: "INTEGER" },
+            correct_choice: { type: "STRING" },
+            wrong_choices: { type: "ARRAY", items: { type: "STRING" } },
             explanation: { type: "STRING" },
           },
-          required: ["question", "choices", "answer_index", "explanation"],
+          required: ["question", "correct_choice", "wrong_choices", "explanation"],
+          propertyOrdering: ["question", "correct_choice", "wrong_choices", "explanation"],
         },
       },
     },
@@ -81,7 +85,7 @@ Markdown で、次の 3 つの見出しをこの文字のまま、この順に�
   terms: `次の記事を学習する人のために、記事に出てくる専門用語を 3〜5 個選び、それぞれ入門者向けに 1〜2 文の日本語で説明してください。
 記事を読むうえで前提になる語を優先し、固有の製品名やモデル名だけの語は避けてください。説明は記事の文脈に合わせてください。`,
   quiz: `次の記事の理解度を確かめる 4 択問題を、ちょうど ${QUIZ_LENGTH} 問、日本語で作ってください。
-記事の要点(手法、結果、理由)を問い、記事を読めば答えられる問題にしてください。choices は 4 つ、answer_index は正解の位置(0〜3)、explanation は正解の理由を 1〜2 文で書いてください。正解の位置は問題ごとに偏らせないでください。`,
+記事の要点(手法、結果、理由)を問い、記事を読めば答えられる問題にしてください。correct_choice には正しい選択肢の文を、wrong_choices には記事の内容と食い違う誤りの選択肢をちょうど 3 つ書いてください。explanation には correct_choice が正しい理由を 1〜2 文で書いてください。選択肢の並べ替えはこちらで行うので、番号や記号は付けないでください。`,
 };
 
 export function buildStudyPrompt(kind: StudyKind, markdown: string): string {
@@ -111,22 +115,38 @@ export function parseTerms(value: unknown): Term[] {
   });
 }
 
+/** 問題文から 0〜3 の位置を決める。再読み込みしても同じ並びにするため乱数は使わない。 */
+function answerPosition(question: string): number {
+  let hash = 2166136261;
+  for (const char of question) {
+    hash = Math.imul(hash ^ char.codePointAt(0)!, 16777619);
+  }
+  return (hash >>> 0) % CHOICES;
+}
+
+/**
+ * AI には正しい選択肢と誤りの選択肢を分けて書かせ、正解の位置はここで決める(#82)。
+ * 位置まで AI に答えさせると、解説や選択肢と番号が食い違うことがあった。
+ */
 export function parseQuiz(value: unknown): QuizQuestion[] {
   if (!isRecord(value) || !Array.isArray(value.questions) || value.questions.length < QUIZ_LENGTH) {
     throw new UpstreamError("問題の出力の形式が正しくありません");
   }
   return value.questions.slice(0, QUIZ_LENGTH).map((item) => {
-    if (!isRecord(item) || !Array.isArray(item.choices) || item.choices.length !== CHOICES) {
+    if (!isRecord(item) || !Array.isArray(item.wrong_choices) || item.wrong_choices.length !== CHOICES - 1) {
       throw new UpstreamError("問題の出力の形式が正しくありません");
     }
-    const answer = item.answer_index;
-    if (typeof answer !== "number" || !Number.isInteger(answer) || answer < 0 || answer >= CHOICES) {
-      throw new UpstreamError("問題の正解の位置が正しくありません");
+    const question = nonEmpty(item.question, 400);
+    const correct = nonEmpty(item.correct_choice, 200);
+    const wrong = item.wrong_choices.map((choice) => nonEmpty(choice, 200));
+    if (new Set([correct, ...wrong]).size !== CHOICES) {
+      throw new UpstreamError("問題の選択肢が重なっています");
     }
+    const answerIndex = answerPosition(question);
     return {
-      question: nonEmpty(item.question, 400),
-      choices: item.choices.map((choice) => nonEmpty(choice, 200)),
-      answer_index: answer,
+      question,
+      choices: [...wrong.slice(0, answerIndex), correct, ...wrong.slice(answerIndex)],
+      answer_index: answerIndex,
       explanation: nonEmpty(item.explanation, 600),
     };
   });

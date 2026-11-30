@@ -29,3 +29,4 @@ node_modules/
 
 # viewer Worker は npm ci で入れるため lock を管理する
 !nook/deploy/cloudflare/viewer/package-lock.json
+.claude/worktrees/
