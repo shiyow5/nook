@@ -12,6 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -61,77 +62,88 @@ class GoogleAlerts:  # Changed class name
         self._threshold = datetime.now() - timedelta(days=Config.threshold_days)
 
     def __call__(self) -> None:
-        all_markdowns = []
-        for alert in self._alerts:
-            alert_name = alert.get("name", "Unknown Alert")
-            alert_url = alert.get("url")
-            if not alert_url:
-                print(f"Skipping alert '{alert_name}' due to missing URL.")
-                continue
-
-            print(f"Processing alert: {alert_name} ({alert_url})")
-            try:
-                feed_parser: feedparser.FeedParserDict = feedparser.parse(alert_url)
-                if feed_parser.bozo:
-                    print(
-                        f"Warning: Feed for '{alert_name}' may be ill-formed. Bozo exception: {feed_parser.bozo_exception}",
-                    )
-
-                entries = self._filter_entries(feed_parser)
-                if len(entries) > Config.google_alerts_max_entries_per_day:
-                    print(
-                        f"Limiting entries for '{alert_name}' from {len(entries)} to {Config.google_alerts_max_entries_per_day}",
-                    )
-                    entries = entries[: Config.google_alerts_max_entries_per_day]
-
-                alert_markdowns = []
-                for entry in entries:
-                    redirect_url = entry.get("link")
-                    if not redirect_url:
-                        print(f"Skipping entry in '{alert_name}' due to missing link.")
-                        continue
-
-                    # Extract the actual article URL from the redirect URL's 'url' query parameter
-                    try:
-                        parsed_url = urlparse(redirect_url)
-                        query_params = parse_qs(parsed_url.query)
-                        article_url = query_params.get("url", [None])[0]
-                        if not article_url:
-                            print(
-                                f"Could not extract actual URL from redirect link: {redirect_url}",
-                            )
-                            continue
-                    except Exception as parse_e:
-                        print(f"Error parsing redirect URL {redirect_url}: {parse_e}")
-                        continue
-
-                    # Sometimes the title might be missing or empty
-                    title = entry.get("title", "No Title Provided")
-
-                    try:
-                        article = self._retrieve_article(
-                            article_url,
-                            alert_name=alert_name,
-                            title=title,
-                        )
-                        article.summary = self._summarize_article(article)
-                        alert_markdowns.append(self._stylize_article(article))
-                    except Exception as e:
-                        print(
-                            f"Failed to process entry '{title}' ({article_url}) for alert '{alert_name}': {e}",
-                        )
-                    time.sleep(2)  # Keep delay between API calls
-
-                all_markdowns.extend(alert_markdowns)
-
-            except Exception as e:
-                print(f"Error processing feed for alert '{alert_name}': {e}")
-                traceback.print_exc()
+        # 記事の取得と要約を上限つきで並行に行い、並びはアラートの順のままにする(#84)
+        candidates = [
+            candidate
+            for alert in self._alerts
+            for candidate in self._alert_candidates(alert)
+        ]
+        results = bounded_map(self._process_candidate, candidates)
+        all_markdowns = [markdown for markdown in results if markdown]
 
         if all_markdowns:
             self._store_summaries(all_markdowns)
         else:
             print("No new alert entries found to store.")
+
+    def _alert_candidates(self, alert: dict[str, str]) -> list[tuple[str, str, str]]:
+        """1 つのアラートから (記事の URL, アラート名, 題名) を取り出す。"""
+        alert_name = alert.get("name", "Unknown Alert")
+        alert_url = alert.get("url")
+        if not alert_url:
+            print(f"Skipping alert '{alert_name}' due to missing URL.")
+            return []
+
+        print(f"Processing alert: {alert_name} ({alert_url})")
+        try:
+            feed_parser: feedparser.FeedParserDict = feedparser.parse(alert_url)
+            if feed_parser.bozo:
+                print(
+                    f"Warning: Feed for '{alert_name}' may be ill-formed. Bozo exception: {feed_parser.bozo_exception}",
+                )
+
+            entries = self._filter_entries(feed_parser)
+            if len(entries) > Config.google_alerts_max_entries_per_day:
+                print(
+                    f"Limiting entries for '{alert_name}' from {len(entries)} to {Config.google_alerts_max_entries_per_day}",
+                )
+                entries = entries[: Config.google_alerts_max_entries_per_day]
+        except Exception as e:
+            print(f"Error processing feed for alert '{alert_name}': {e}")
+            traceback.print_exc()
+            return []
+
+        candidates: list[tuple[str, str, str]] = []
+        for entry in entries:
+            redirect_url = entry.get("link")
+            if not redirect_url:
+                print(f"Skipping entry in '{alert_name}' due to missing link.")
+                continue
+
+            # Extract the actual article URL from the redirect URL's 'url' query parameter
+            try:
+                parsed_url = urlparse(redirect_url)
+                query_params = parse_qs(parsed_url.query)
+                article_url = query_params.get("url", [None])[0]
+                if not article_url:
+                    print(
+                        f"Could not extract actual URL from redirect link: {redirect_url}",
+                    )
+                    continue
+            except Exception as parse_e:
+                print(f"Error parsing redirect URL {redirect_url}: {parse_e}")
+                continue
+
+            # Sometimes the title might be missing or empty
+            title = entry.get("title", "No Title Provided")
+            candidates.append((article_url, alert_name, title))
+        return candidates
+
+    def _process_candidate(self, candidate: tuple[str, str, str]) -> str | None:
+        article_url, alert_name, title = candidate
+        try:
+            article = self._retrieve_article(
+                article_url,
+                alert_name=alert_name,
+                title=title,
+            )
+            article.summary = self._summarize_article(article)
+            return self._stylize_article(article)
+        except Exception as e:
+            print(
+                f"Failed to process entry '{title}' ({article_url}) for alert '{alert_name}': {e}",
+            )
+            return None
 
     def _filter_entries(
         self,

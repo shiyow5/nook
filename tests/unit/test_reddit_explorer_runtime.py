@@ -186,7 +186,6 @@ def test_reddit_explorer_stores_rendered_markdown(monkeypatch) -> None:
         "_retrieve_top_comments_of_post",
         lambda self, post_id: [{"text": f"{post_id} comment body", "upvotes": 5}],
     )
-    monkeypatch.setattr(reddit_service.time, "sleep", lambda seconds: None)
 
     explorer = reddit_service.RedditExplorer()
     explorer()

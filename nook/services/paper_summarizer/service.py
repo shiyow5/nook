@@ -1,4 +1,3 @@
-import concurrent.futures
 import inspect
 import logging
 import os
@@ -9,10 +8,10 @@ from datetime import date, timedelta
 import arxiv
 import requests
 from pydantic import BaseModel
-from tqdm import tqdm
 
 from nook.services.arxiv_html import ARXIV_HTML_URL, extract_body_text
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.llm_client import create_client
 from nook.services.paper_summarizer.summary_schema import (
     PaperSummarySections,
@@ -115,15 +114,8 @@ class PaperSummarizer:
 
         print(f"The number of new arXiv IDs: {len(new_arxiv_ids)}")
 
-        # Process papers concurrently because it takes longer than Lambda's timeout
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            results = list(
-                tqdm(
-                    executor.map(self._process_paper_safely, new_arxiv_ids),
-                    total=len(new_arxiv_ids),
-                    desc="Summarizing papers",
-                )
-            )
+        # 論文の取得と要約を上限つきで並行に行う。並びは upvotes の順のまま(#84)
+        results = bounded_map(self._process_paper_safely, new_arxiv_ids)
 
         # 要約できなかった論文は処理済みに入れず、次回また試す(#78)
         done = [
@@ -245,7 +237,7 @@ class PaperSummarizer:
     def _fetch_paper_html(self, arxiv_id: str) -> tuple[str, str]:
         """HTML 版の本文と、図の相対パスを解決する基準の URL を返す。"""
         html_url = ARXIV_HTML_URL.format(arxiv_id=arxiv_id)
-        response = requests.get(html_url)
+        response = requests.get(html_url, timeout=60)
         response.encoding = response.apparent_encoding
         return response.text, getattr(response, "url", None) or html_url
 

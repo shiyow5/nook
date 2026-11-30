@@ -13,8 +13,15 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.settings import ModelSettings
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential,
+    wait_random,
+)
 
+from nook.services.concurrency import llm_slot
 from nook.services.llm_response_cache import LlmResponseCache, build_response_cache
 from nook.services.runtime_secrets import export_runtime_secrets_to_env
 
@@ -64,6 +71,17 @@ def _is_retryable_error(error: Exception) -> bool:
     return False
 
 
+# Gemini の 429(レート制限)と 5xx、通信の失敗は、間隔を広げながら最大 7 回まで試す。
+# 記事ごとに決まった秒数を待つ代わりにこれで受け止める(#84)。collector を並行に
+# 動かすと同じ瞬間に 429 が重なるので、待ち時間に最大 5 秒のゆらぎを足して再試行をずらす
+_RETRY_POLICY = retry(
+    stop=stop_after_attempt(7),
+    wait=wait_exponential(multiplier=3, min=15, max=120) + wait_random(0, 5),
+    retry=retry_if_exception(_is_retryable_error),
+    before_sleep=_log_retry_attempt,
+)
+
+
 @dataclass
 class LlmClientConfig:
     model: str
@@ -107,12 +125,7 @@ class LlmClient:
         self._config = config
         self._response_cache = response_cache
 
-    @retry(
-        stop=stop_after_attempt(7),
-        wait=wait_exponential(multiplier=3, min=15, max=120),
-        retry=retry_if_exception(_is_retryable_error),
-        before_sleep=_log_retry_attempt,
-    )
+    @_RETRY_POLICY
     def generate_content(
         self,
         contents: str | list[str],
@@ -152,12 +165,7 @@ class LlmClient:
         self._write_cached_response(cache_key, model=model, output=output)
         return output
 
-    @retry(
-        stop=stop_after_attempt(7),
-        wait=wait_exponential(multiplier=3, min=15, max=120),
-        retry=retry_if_exception(_is_retryable_error),
-        before_sleep=_log_retry_attempt,
-    )
+    @_RETRY_POLICY
     def generate_structured_content(
         self,
         contents: str | list[str],
@@ -245,12 +253,7 @@ class LlmClient:
             cache_key, model=model or self._config.model, output=output
         )
 
-    @retry(
-        stop=stop_after_attempt(7),
-        wait=wait_exponential(multiplier=3, min=15, max=120),
-        retry=retry_if_exception(_is_retryable_error),
-        before_sleep=_log_retry_attempt,
-    )
+    @_RETRY_POLICY
     def chat_with_search(self, message: str, model: str | None = None) -> str:
         try:
             output = self._run_agent(
@@ -327,6 +330,31 @@ class LlmClient:
             return future.result()
 
     def _execute_agent(
+        self,
+        *,
+        contents: str | list[str],
+        output_type: type[StructuredResponseT] | type[str],
+        instructions: str | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        max_output_tokens: int | None = None,
+        use_search: bool = False,
+    ) -> Any:
+        # 同時に呼ぶ数をプロセス全体で抑える(#84)。再試行の待ちの間は枠を返す
+        with llm_slot():
+            return self._execute_agent_unbounded(
+                contents=contents,
+                output_type=output_type,
+                instructions=instructions,
+                model=model,
+                temperature=temperature,
+                top_p=top_p,
+                max_output_tokens=max_output_tokens,
+                use_search=use_search,
+            )
+
+    def _execute_agent_unbounded(
         self,
         *,
         contents: str | list[str],
