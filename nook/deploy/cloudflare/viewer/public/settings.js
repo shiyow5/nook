@@ -83,6 +83,10 @@ function startSettings() {
     addForm: $("feed-add"),
     addName: $("feed-add-name"),
     addUrl: $("feed-add-url"),
+    addOpen: $("feed-add-open"),
+    addCancel: $("feed-add-cancel"),
+    filter: $("feed-filter"),
+    filterEmpty: $("feed-filter-empty"),
     empty: $("settings-empty"),
     saveBar: $("save-bar"),
     saveMessage: $("save-message"),
@@ -98,7 +102,14 @@ function startSettings() {
     return;
   }
   const saved = state.settings || {};
-  const rssServices = state.rss_services.filter((service) => defaults.rss?.[service]);
+  // タブの並びは国内・海外・論文の順(ホームやメニューと同じ)
+  const groupRank = (service) => {
+    const rank = (state.tab_group_order || []).indexOf(state.tab_meta[service]?.group);
+    return rank < 0 ? 99 : rank;
+  };
+  const rssServices = state.rss_services
+    .filter((service) => defaults.rss?.[service])
+    .sort((a, b) => groupRank(a) - groupRank(b));
   const label = (name) => state.tab_meta[name]?.label || name;
 
   let working = {
@@ -109,6 +120,9 @@ function startSettings() {
   };
   let baseline = JSON.stringify(working);
   let currentService = rssServices.includes("jp_tech_news") ? "jp_tech_news" : rssServices[0];
+  // 開いているフィード(feed.name)。1 つだけ開く(#92)
+  let openFeed = null;
+  let filterText = "";
 
   function isDirty() {
     return JSON.stringify(working) !== baseline;
@@ -122,45 +136,81 @@ function startSettings() {
     el.cancel.disabled = !dirty;
   }
 
+  function collectorRow(name) {
+    const row = document.createElement("div");
+    row.className = "collector-row";
+    const info = document.createElement("div");
+    info.className = "collector-info";
+    const title = document.createElement("span");
+    title.className = "collector-name";
+    title.textContent = label(name);
+    const desc = document.createElement("span");
+    desc.className = "collector-desc";
+    desc.textContent = state.tab_meta[name]?.description || name;
+    info.append(title, desc);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "switch";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(working.collectors[name]));
+    toggle.setAttribute("aria-label", `${label(name)} を収集する`);
+    toggle.addEventListener("click", () => {
+      working.collectors[name] = !working.collectors[name];
+      renderCollectors();
+      updateSaveBar();
+    });
+    row.append(info, toggle);
+    return row;
+  }
+
+  /** 国内・海外・論文に分けて並べる(#92)。分類の無いタブは最後にまとめる。 */
   function renderCollectors() {
+    const order = state.tab_group_order || ["国内", "海外", "論文"];
+    const groups = [...order, "その他"].map((group) => ({
+      group,
+      names: defaults.collectors.filter((name) => (order.includes(state.tab_meta[name]?.group) ? state.tab_meta[name].group : "その他") === group),
+    }));
     el.collectorList.replaceChildren(
-      ...defaults.collectors.map((name) => {
-        const row = document.createElement("div");
-        row.className = "collector-row";
-        const info = document.createElement("div");
-        info.className = "collector-info";
-        const title = document.createElement("span");
-        title.className = "collector-name";
-        title.textContent = label(name);
-        const desc = document.createElement("span");
-        desc.className = "collector-desc";
-        desc.textContent = state.tab_meta[name]?.description || name;
-        info.append(title, desc);
-        const toggle = document.createElement("button");
-        toggle.type = "button";
-        toggle.className = "switch";
-        toggle.setAttribute("role", "switch");
-        toggle.setAttribute("aria-checked", String(working.collectors[name]));
-        toggle.setAttribute("aria-label", `${label(name)} を毎朝収集する`);
-        toggle.addEventListener("click", () => {
-          working.collectors[name] = !working.collectors[name];
-          renderCollectors();
-          updateSaveBar();
-        });
-        row.append(info, toggle);
-        return row;
-      }),
+      ...groups
+        .filter(({ names }) => names.length > 0)
+        .map(({ group, names }) => {
+          const section = document.createElement("div");
+          section.className = "collector-group";
+          const heading = document.createElement("h3");
+          heading.className = "collector-group-title";
+          const on = names.filter((name) => working.collectors[name]).length;
+          heading.textContent = `${group}`;
+          const count = document.createElement("span");
+          count.className = "collector-group-count";
+          count.textContent = `${names.length} 中 ${on} を収集`;
+          heading.append(count);
+          section.append(heading, ...names.map(collectorRow));
+          return section;
+        }),
     );
   }
 
   function renderServiceSelect() {
     el.service.replaceChildren(
       ...rssServices.map((service) => {
-        const option = document.createElement("option");
-        option.value = service;
-        option.textContent = label(service);
-        option.selected = service === currentService;
-        return option;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "segment-item";
+        button.setAttribute("role", "tab");
+        button.setAttribute("aria-selected", String(service === currentService));
+        const name = document.createElement("span");
+        name.textContent = label(service);
+        const count = document.createElement("span");
+        count.className = "segment-count";
+        count.textContent = String(working.rss[service].feeds.length);
+        button.append(name, count);
+        button.addEventListener("click", () => {
+          currentService = service;
+          openFeed = null;
+          renderServiceSelect();
+          renderFeeds();
+        });
+        return button;
       }),
     );
   }
@@ -198,74 +248,180 @@ function startSettings() {
     return wrapper;
   }
 
+  function hostOf(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      return url;
+    }
+  }
+
+  function matchesFilter(feed) {
+    const words = filterText.toLowerCase().split(/\s+/).filter(Boolean);
+    const text = `${feed.feed_name_display} ${feed.url} ${(feed.keywords || []).join(" ")}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  }
+
+  /** 閉じているときの 1 行。表示名・サイト・キーワードの要約(先頭 3 つ + 残りの数)。 */
+  function feedSummary(feed, isOpen) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "feed-summary";
+    button.setAttribute("aria-expanded", String(isOpen));
+    const text = document.createElement("span");
+    text.className = "feed-summary-text";
+    const name = document.createElement("span");
+    name.className = "feed-name";
+    name.textContent = feed.feed_name_display || "(名前なし)";
+    const host = document.createElement("span");
+    host.className = "feed-host";
+    host.textContent = hostOf(feed.url);
+    text.append(name, host);
+    const keywords = document.createElement("span");
+    keywords.className = "feed-keywords-preview";
+    const list = feed.keywords || [];
+    if (list.length === 0) {
+      keywords.classList.add("is-all");
+      keywords.textContent = "すべての記事";
+    } else {
+      keywords.append(
+        ...list.slice(0, 3).map((word) => {
+          const chip = document.createElement("span");
+          chip.className = "keyword-mini";
+          chip.textContent = word;
+          return chip;
+        }),
+      );
+      if (list.length > 3) {
+        const more = document.createElement("span");
+        more.className = "keyword-more";
+        more.textContent = `+${list.length - 3}`;
+        keywords.append(more);
+      }
+    }
+    const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    chevron.setAttribute("width", "18");
+    chevron.setAttribute("height", "18");
+    chevron.setAttribute("viewBox", "0 0 24 24");
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.classList.add("feed-chevron");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", "#icon-chevronRight");
+    chevron.append(use);
+    button.append(text, keywords, chevron);
+    button.addEventListener("click", () => {
+      openFeed = isOpen ? null : feed.name;
+      renderFeeds();
+    });
+    return button;
+  }
+
+  function feedEditor(rss, feed, index) {
+    const editor = document.createElement("div");
+    editor.className = "feed-editor";
+    const fields = document.createElement("div");
+    fields.className = "feed-fields";
+    fields.append(
+      textInput("表示名", feed.feed_name_display, "text", (value) => {
+        feed.feed_name_display = value;
+        editor.parentElement.querySelector(".feed-name").textContent = value || "(名前なし)";
+      }),
+      textInput("RSS の URL", feed.url, "url", (value) => {
+        feed.url = value;
+        editor.parentElement.querySelector(".feed-host").textContent = hostOf(value);
+      }),
+    );
+
+    const words = document.createElement("div");
+    words.className = "keyword-list";
+    const caption = document.createElement("span");
+    caption.className = "keyword-caption";
+    caption.textContent = "キーワード";
+    words.append(caption, ...(feed.keywords || []).map((keyword) => keywordChip(feed, keyword)));
+    if (!feed.keywords || feed.keywords.length === 0) {
+      const none = document.createElement("span");
+      none.className = "keyword-none";
+      none.textContent = "なし(すべての記事を要約)";
+      words.append(none);
+    }
+    const add = document.createElement("input");
+    add.type = "text";
+    add.className = "keyword-input";
+    add.placeholder = "+ キーワードを追加(Enter)";
+    add.maxLength = 60;
+    add.setAttribute("aria-label", `${feed.feed_name_display} にキーワードを追加`);
+    add.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) {
+        return;
+      }
+      event.preventDefault();
+      const word = add.value.trim();
+      if (word && !(feed.keywords || []).includes(word)) {
+        feed.keywords = [...(feed.keywords || []), word];
+        renderFeeds();
+        updateSaveBar();
+        el.feedList.querySelector(".feed-item.is-open .keyword-input")?.focus();
+      }
+    });
+    words.append(add);
+
+    const actions = document.createElement("div");
+    actions.className = "feed-editor-actions";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "danger-button";
+    makeIconButton(remove, "trash", "このフィードを削除");
+    remove.disabled = rss.feeds.length <= 1;
+    if (remove.disabled) {
+      remove.title = "フィードは 1 つ以上必要です";
+    }
+    remove.addEventListener("click", () => {
+      rss.feeds.splice(index, 1);
+      openFeed = null;
+      renderServiceSelect();
+      renderFeeds();
+      updateSaveBar();
+    });
+    const done = document.createElement("button");
+    done.type = "button";
+    done.className = "text-button";
+    done.textContent = "閉じる";
+    done.addEventListener("click", () => {
+      openFeed = null;
+      renderFeeds();
+    });
+    actions.append(remove, done);
+    editor.append(fields, words, actions);
+    return editor;
+  }
+
   function renderFeeds() {
     const rss = working.rss[currentService];
     el.limit.value = String(rss.max_entries_per_feed);
-    el.feedList.replaceChildren(
-      ...rss.feeds.map((feed, index) => {
-        const card = document.createElement("div");
-        card.className = "feed-card";
-        const fields = document.createElement("div");
-        fields.className = "feed-fields";
-        fields.append(
-          textInput("表示名", feed.feed_name_display, "text", (value) => {
-            feed.feed_name_display = value;
-          }),
-          textInput("RSS の URL", feed.url, "url", (value) => {
-            feed.url = value;
-          }),
-        );
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "danger-button";
-        makeIconButton(remove, "trash", "このフィードを削除");
-        remove.disabled = rss.feeds.length <= 1;
-        if (remove.disabled) {
-          remove.title = "フィードは 1 つ以上必要です";
+    const items = rss.feeds
+      .map((feed, index) => ({ feed, index }))
+      .filter(({ feed }) => feed.name === openFeed || matchesFilter(feed))
+      .map(({ feed, index }) => {
+        const isOpen = feed.name === openFeed;
+        const item = document.createElement("li");
+        item.className = `feed-item${isOpen ? " is-open" : ""}`;
+        item.append(feedSummary(feed, isOpen));
+        if (isOpen) {
+          item.append(feedEditor(rss, feed, index));
         }
-        remove.addEventListener("click", () => {
-          rss.feeds.splice(index, 1);
-          renderFeeds();
-          updateSaveBar();
-        });
-        fields.append(remove);
+        return item;
+      });
+    el.feedList.replaceChildren(...items);
+    el.filterEmpty.hidden = items.length > 0;
+  }
 
-        const words = document.createElement("div");
-        words.className = "keyword-list";
-        const caption = document.createElement("span");
-        caption.className = "keyword-caption";
-        caption.textContent = "キーワード";
-        words.append(caption, ...(feed.keywords || []).map((keyword) => keywordChip(feed, keyword)));
-        if (!feed.keywords || feed.keywords.length === 0) {
-          const none = document.createElement("span");
-          none.className = "keyword-none";
-          none.textContent = "なし(すべての記事を要約)";
-          words.append(none);
-        }
-        const add = document.createElement("input");
-        add.type = "text";
-        add.className = "keyword-input";
-        add.placeholder = "+ キーワードを追加(Enter)";
-        add.maxLength = 60;
-        add.setAttribute("aria-label", `${feed.feed_name_display} にキーワードを追加`);
-        add.addEventListener("keydown", (event) => {
-          if (event.key !== "Enter" || event.isComposing) {
-            return;
-          }
-          event.preventDefault();
-          const word = add.value.trim();
-          if (word && !(feed.keywords || []).includes(word)) {
-            feed.keywords = [...(feed.keywords || []), word];
-            renderFeeds();
-            updateSaveBar();
-            el.feedList.querySelectorAll(".keyword-input")[index]?.focus();
-          }
-        });
-        words.append(add);
-        card.append(fields, words);
-        return card;
-      }),
-    );
+  function setAddOpen(open) {
+    el.addForm.hidden = !open;
+    el.addOpen.hidden = open;
+    el.addOpen.setAttribute("aria-expanded", String(open));
+    if (open) {
+      el.addName.focus();
+    }
   }
 
   function render() {
@@ -275,9 +431,14 @@ function startSettings() {
     updateSaveBar();
   }
 
-  el.service.addEventListener("change", () => {
-    currentService = el.service.value;
+  el.filter.addEventListener("input", () => {
+    filterText = el.filter.value;
     renderFeeds();
+  });
+  el.addOpen.addEventListener("click", () => setAddOpen(true));
+  el.addCancel.addEventListener("click", () => {
+    el.addForm.reset();
+    setAddOpen(false);
   });
   el.limit.addEventListener("input", () => {
     working.rss[currentService].max_entries_per_feed = Number(el.limit.value);
@@ -285,6 +446,8 @@ function startSettings() {
   });
   el.reset.addEventListener("click", () => {
     working.rss[currentService] = clone(defaults.rss[currentService]);
+    openFeed = null;
+    renderServiceSelect();
     renderFeeds();
     updateSaveBar();
   });
@@ -300,13 +463,13 @@ function startSettings() {
       updateSaveBar("同じ URL のフィードがすでにあります。");
       return;
     }
-    rss.feeds.push({
-      name: feedIdFrom(url, new Set(rss.feeds.map((feed) => feed.name))),
-      feed_name_display: name,
-      url,
-      keywords: null,
-    });
+    const id = feedIdFrom(url, new Set(rss.feeds.map((feed) => feed.name)));
+    rss.feeds.push({ name: id, feed_name_display: name, url, keywords: null });
     el.addForm.reset();
+    setAddOpen(false);
+    // 足したフィードを開いて、続けてキーワードを入れられるようにする
+    openFeed = id;
+    renderServiceSelect();
     renderFeeds();
     updateSaveBar();
   });
