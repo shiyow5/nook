@@ -1,5 +1,5 @@
 // ハンバーガーメニュー(#56)。ホームと詳細画面で同じものを出す。開閉は /static/menu.js が受け持つ。
-import { type TabInfo, TAB_GROUP_ORDER } from "./content";
+import { ALL_TAB, ALL_TAB_LABEL, type TabInfo, TAB_GROUP_ORDER } from "./content";
 import { icon } from "./icons";
 import { escapeHtml } from "./render";
 
@@ -21,7 +21,16 @@ export function homePath(day: string, today: string): string {
   return day === today ? "/" : `/?date=${encodeURIComponent(day)}`;
 }
 
-export function renderMenu(args: { tabs: TabInfo[]; page: MenuPage; day: string; today: string }): string {
+type MenuArgs = {
+  tabs: TabInfo[];
+  page: MenuPage;
+  day: string;
+  today: string;
+  /** 詳細画面で「すべて」を開いているか(#102)。 */
+  allActive?: boolean;
+};
+
+export function renderMenu(args: MenuArgs): string {
   const current = (page: MenuPage) => (args.page === page ? ' aria-current="page"' : "");
   return `  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
   <nav id="tab-drawer" class="tab-drawer" aria-label="メニュー" hidden>
@@ -45,8 +54,23 @@ ${renderTabGroups(args)}
   </nav>`;
 }
 
-function renderTabGroups(args: { tabs: TabInfo[]; page: MenuPage; day: string; today: string }): string {
-  return TAB_GROUP_ORDER.map((group) => {
+/** ジャンルの先頭の「すべて」(#102)。全タブの記事を 1 つの一覧で読む。 */
+function renderAllTab(args: MenuArgs): string {
+  if (args.tabs.length === 0) {
+    return "";
+  }
+  const counted = args.tabs.every((tab) => tab.articleCount >= 0);
+  const total = args.tabs.reduce((sum, tab) => sum + Math.max(tab.articleCount, 0), 0);
+  return `      <div class="tab-group">
+        <a class="tab-item" href="${escapeHtml(readPath(ALL_TAB, args.day, args.today))}" data-app-name="${ALL_TAB}"${args.page === "read" && args.allActive ? ' aria-current="page"' : ""}>
+          <span class="tab-name">${ALL_TAB_LABEL}</span>
+${counted ? `          <span class="tab-count">${total} 件</span>` : ""}
+        </a>
+      </div>`;
+}
+
+function renderTabGroups(args: MenuArgs): string {
+  const groups = TAB_GROUP_ORDER.map((group) => {
     const members = args.tabs.filter((tab) => tab.group === group);
     if (members.length === 0) {
       return "";
@@ -64,7 +88,6 @@ ${tab.articleCount >= 0 ? `          <span class="tab-count">${tab.articleCount}
         <span class="tab-group-name">${group}</span>
 ${items}
       </div>`;
-  })
-    .filter(Boolean)
-    .join("\n");
+  }).filter(Boolean);
+  return [renderAllTab(args), ...groups].filter(Boolean).join("\n");
 }

@@ -161,12 +161,30 @@ export function tabMeta(appName: string): { group: TabGroup; description: string
   return TAB_META[appName] ?? { group: "海外", description: "" };
 }
 
-/** 最初に開くタブ。URL の tab が表示対象ならそれを、なければ先頭のタブを使う。 */
+/** ジャンルの「すべて」(#102)。全タブの記事を 1 つの一覧にする仮のタブ名。 */
+export const ALL_TAB = "all";
+export const ALL_TAB_LABEL = "すべて";
+
+/** 最初に開くタブ。URL の tab が表示対象(または「すべて」)ならそれを、なければ先頭のタブを使う。 */
 export function resolveCurrentApp(appNames: string[], requested: string | null): string | null {
-  if (requested !== null && appNames.includes(requested)) {
+  if (requested !== null && (appNames.includes(requested) || (requested === ALL_TAB && appNames.length > 0))) {
     return requested;
   }
   return appNames[0] ?? null;
+}
+
+/** 国内・海外・論文の順に並べたタブ。「すべて」の一覧はこの順に記事を並べる。 */
+export function groupedAppNames(appNames: string[]): string[] {
+  const rank = (name: string) => TAB_GROUP_ORDER.indexOf(tabMeta(name).group);
+  return appNames
+    .map((name, index) => ({ name, index }))
+    .sort((a, b) => rank(a.name) - rank(b.name) || a.index - b.index)
+    .map(({ name }) => name);
+}
+
+/** 記事 ID が属するタブ(「すべて」で表示中の記事の保存先を知るため)。 */
+export function appOfArticle(page: ViewerPage, articleId: string): string | null {
+  return page.appNames.find((name) => (page.articles[name] ?? []).some((article) => article.articleId === articleId)) ?? null;
 }
 
 export function buildInitialRender(page: ViewerPage, requestedApp: string | null = null): InitialRender {
@@ -178,6 +196,16 @@ export function buildInitialRender(page: ViewerPage, requestedApp: string | null
     articleCount: page.articles[appName]?.length ?? 0,
     isActive: appName === currentApp,
   }));
+  if (currentApp === ALL_TAB) {
+    const all = groupedAppNames(page.appNames).flatMap((name) => page.articles[name] ?? []);
+    return {
+      currentApp,
+      tabs,
+      articles: all,
+      missingMessage: all.length === 0 ? `${page.date} の記事はまだありません。` : null,
+      headings: all.flatMap((article) => article.headings),
+    };
+  }
   const articles = currentApp ? (page.articles[currentApp] ?? []) : [];
   if (currentApp === null || !page.markdownExists[currentApp] || articles.length === 0) {
     return {

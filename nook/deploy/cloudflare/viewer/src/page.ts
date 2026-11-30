@@ -1,7 +1,7 @@
 // 詳細画面(1 つのタブの一覧と本文)の HTML。レイアウトは Design キャンバスの A+B 案(#6)に合わせている。
 // 最初のタブの記事一覧と 1 本目の記事はサーバー側で描画し、残りは /static/app.js が受け持つ。
 import type { InitialRender, ViewerPage } from "./content";
-import { pageToState } from "./content";
+import { ALL_TAB, ALL_TAB_LABEL, appOfArticle, pageToState } from "./content";
 import type { ArticleDigestNote } from "./homeContext";
 import type { RenderedArticle } from "./render";
 import { escapeHtml, thumbnailHtml } from "./render";
@@ -23,19 +23,24 @@ export function renderIndexBody(
   digestNotes: Record<string, Record<string, ArticleDigestNote>> = {},
 ): string {
   const currentTab = initial.tabs.find((tab) => tab.isActive) ?? null;
+  const isAll = initial.currentApp === ALL_TAB;
+  const tabLabel = isAll ? ALL_TAB_LABEL : (currentTab?.label ?? "");
+  // 最初に出す記事が属するタブ(「すべて」では記事ごとに違う)
+  const firstId = initial.articles[0]?.articleId ?? "";
+  const firstApp = isAll ? (appOfArticle(page, firstId) ?? "") : (initial.currentApp ?? "");
   const state = {
     ...pageToState(page, { currentApp: initial.currentApp, today }),
     favorites,
     digest_notes: digestNotes,
   };
-  const firstSaved = (favorites[initial.currentApp ?? ""] ?? []).includes(initial.articles[0]?.articleId ?? "");
+  const firstSaved = (favorites[firstApp] ?? []).includes(firstId);
   return `  <header class="topbar">
     <button id="menu-button" class="icon-button" type="button" aria-label="メニューを開く" aria-expanded="false" aria-controls="tab-drawer">${icon("menu")}</button>
     <a class="brand" href="${escapeHtml(homePath(page.date, today))}">
       <img src="${ICON_URL}/svg?seed=nook" alt="" width="26" height="26">
       <span class="brand-name">nook</span>
       <span class="brand-sep" aria-hidden="true">/</span>
-      <span id="current-tab-label" class="brand-tab">${escapeHtml(currentTab?.label ?? "")}</span>
+      <span id="current-tab-label" class="brand-tab">${escapeHtml(tabLabel)}</span>
     </a>
     <a id="settings-link" class="icon-button" href="/settings" aria-label="設定" title="設定">${icon("settings")}</a>
     <div class="topbar-tools">
@@ -64,7 +69,7 @@ export function renderIndexBody(
     <section id="list-panel" class="list-panel" aria-label="記事一覧">
       <div class="list-head">
         <div class="list-title">
-          <span id="list-tab-label" class="list-tab">${escapeHtml(currentTab?.label ?? "")}</span>
+          <span id="list-tab-label" class="list-tab">${escapeHtml(tabLabel)}</span>
           <span id="list-count" class="list-meta">${initial.articles.length} 件</span>
         </div>
         <button id="retry-button" class="icon-button" type="button" ${iconButtonAttributes("このタブを再取得")}>${icon("refresh", 18)}</button>
@@ -82,7 +87,7 @@ ${renderArticleList(initial.articles)}
     </div>
 
     <main id="reader" class="reader">
-${renderReader(initial.articles[0] ?? null, initial.articles.length, firstSaved, digestNotes[initial.currentApp ?? ""]?.[initial.articles[0]?.articleId ?? ""])}
+${renderReader(initial.articles[0] ?? null, initial.articles.length, firstSaved, digestNotes[firstApp]?.[firstId])}
     </main>
 
     <aside id="study-panel" class="study-panel" aria-labelledby="study-title" hidden>
@@ -186,7 +191,7 @@ ${renderReader(initial.articles[0] ?? null, initial.articles.length, firstSaved,
   <button id="practice-fab" class="study-fab practice-fab" type="button" aria-label="演習を開く" aria-controls="practice-panel" aria-expanded="false" title="演習">${icon("pencil", 22)}</button>
   <button id="study-fab" class="study-fab" type="button" aria-label="今日の学びを開く" aria-controls="study-panel" aria-expanded="false" title="今日の学び">${icon("book", 26)}</button>
 
-${renderMenu({ tabs: initial.tabs, page: "read", day: page.date, today })}
+${renderMenu({ tabs: initial.tabs, page: "read", day: page.date, today, allActive: isAll })}
 
   <script id="viewer-state" type="application/json">${serializeStateForScript(state)}</script>
 </body>
