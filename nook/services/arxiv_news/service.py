@@ -7,6 +7,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from nook.services.arxiv_html import ARXIV_HTML_URL, extract_body_text
+from nook.services.collect_window import collect_date
 from nook.services.tech_news.service import Article, TechNews
 from nook.services.thumbnail import first_figure_image
 
@@ -70,7 +71,7 @@ class ArxivNews(TechNews):
         """Hugging Face Daily Papers で直近に要約した論文は arXiv タブでは要約しない。"""
         processed: set[str] = set()
         for days_ago in range(_HUGGING_FACE_LOOKBACK_DAYS + 1):
-            day = date.today() - timedelta(days=days_ago)
+            day = collect_date(today=date.today()) - timedelta(days=days_ago)
             content = self._storage.backend.read_state(
                 "paper_summarizer", f"arxiv_ids-{day.isoformat()}.txt"
             )

@@ -678,3 +678,56 @@ def test_product_hunt_caps_by_votes_before_summarizing(
         "# p300",
         "# p120",
     ]
+
+
+def test_collect_date_defaults_to_today_and_accepts_recent_past_days() -> None:
+    """手動の収集で保存する日付を指定できる(#96)。"""
+    from datetime import date
+
+    from nook.services.collect_window import collect_date
+
+    today = date(2026, 12, 1)
+    assert collect_date({}, today=today) == today
+    assert collect_date({"NOOK_COLLECT_DATE": "2026-11-30"}, today=today) == date(
+        2026, 11, 30
+    )
+
+
+@pytest.mark.parametrize("raw", ["2026-12-02", "2026-11-16", "yesterday", "2026/11/30"])
+def test_collect_date_rejects_future_old_or_malformed_days(raw: str) -> None:
+    from datetime import date
+
+    from nook.services.collect_window import collect_date
+
+    with pytest.raises(ValueError):
+        collect_date({"NOOK_COLLECT_DATE": raw}, today=date(2026, 12, 1))
+
+
+def test_window_start_counts_back_from_the_collect_date(monkeypatch) -> None:
+    from datetime import datetime
+
+    from nook.services.collect_window import window_start
+
+    monkeypatch.setenv("NOOK_COLLECT_DATE", "2026-11-30")
+    start = window_start(now=datetime(2026, 12, 1, 9, 30))
+
+    assert start == datetime(2026, 11, 23, 9, 30)
+
+
+def test_collector_storage_writes_markdown_under_the_collect_date(monkeypatch) -> None:
+    from datetime import date
+
+    from nook.services.collector_storage import CollectorStorage
+
+    written: list[date] = []
+
+    class Backend:
+        def write_markdown(self, *, service_name: str, day: date, content: str) -> None:
+            written.append(day)
+
+    monkeypatch.setenv("NOOK_COLLECT_DATE", "2026-11-30")
+    CollectorStorage(
+        service_name="paper_summarizer", backend=Backend()
+    ).write_daily_markdown(["# a"])
+
+    assert written == [date(2026, 11, 30)]

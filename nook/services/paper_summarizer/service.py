@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from nook.services.arxiv_html import ARXIV_HTML_URL, extract_body_text
 from nook.services.collect_window import (
+    collect_date,
     collect_window_days,
     max_articles_per_tab,
     take_top,
@@ -73,7 +74,9 @@ class PaperIdRetriever:
         errors: list[Exception] = []
         for days_ago in range(1, days + 1):
             try:
-                papers = self._retrieve_day(date.today() - timedelta(days=days_ago))
+                papers = self._retrieve_day(
+                    collect_date(today=date.today()) - timedelta(days=days_ago)
+                )
             except requests.RequestException as error:
                 logger.warning("failed to fetch hugging face papers: %s", error)
                 errors.append(error)
@@ -249,7 +252,9 @@ class PaperSummarizer:
         # (最低 7 日)さかのぼる
         for i in range(1, max(7, 2 * collect_window_days()) + 1):
             state_key = Config.arxiv_ids_s3_key_format.format(
-                date=(date.today() - timedelta(days=i)).strftime("%Y-%m-%d")
+                date=(collect_date(today=date.today()) - timedelta(days=i)).strftime(
+                    "%Y-%m-%d"
+                )
             )
             content = self._storage.read_state(state_key)
             if content is None:
@@ -260,7 +265,7 @@ class PaperSummarizer:
 
     def _save_arxiv_ids(self, new_arxiv_ids: list[str]) -> None:
         state_key = Config.arxiv_ids_s3_key_format.format(
-            date=date.today().strftime("%Y-%m-%d")
+            date=collect_date(today=date.today()).strftime("%Y-%m-%d")
         )
         self._storage.write_state(state_key, "\n".join(new_arxiv_ids))
 

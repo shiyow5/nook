@@ -6,12 +6,12 @@ import time
 import traceback
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
 from pathlib import Path
 
 from nook.deploy.github.notify import notify_collection
 from nook.deploy.github.prefixed_output import log_label, prefixed_std_streams
 from nook.services.catalog import get_service_definition
+from nook.services.collect_window import collect_date
 from nook.services.collector_settings import SettingsMode, apply_collector_settings
 from nook.services.registry import run_collector
 from nook.services.storage import StorageBackend, build_storage_backend
@@ -164,7 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         failed=failed,
         env=env,
         backend_factory=build_storage_backend,
-        day=date.today(),
+        day=collect_date(),
     )
     if sent and env.get("RUNNER_TEMP"):
         # ワークフローの失敗時の通知(collect.yml)が同じ内容を重ねて送らないための印

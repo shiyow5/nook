@@ -77,7 +77,7 @@ viewer は main にマージされると、GitHub Actions の `deploy-viewer` �
 
 Discord の Webhook を GitHub Secrets(`DISCORD_WEBHOOK_URL`)に登録すると、予定実行の収集の件数・注目の記事・失敗を通知します(手順は docs/CLOUDFLARE.md)。
 
-収集を手動で動かすときは `gh workflow run collect.yml -f collectors=jp_tech_news` のように collector 名を指定します。
+収集を手動で動かすときは `gh workflow run collect.yml -f collectors=jp_tech_news` のように collector 名を指定します。予定実行で失敗したタブだけを同じ週の分として作り直すときは、`gh workflow run collect.yml -f collectors=paper_summarizer -f date=2026-11-30` のように収集日も指定します(14 日前まで、#96)。
 
 設計の詳細は [docs/DESIGN.md](docs/DESIGN.md) にあります。リポジトリ内で AI エージェントに作業させるときの決まりは [AGENTS.md](AGENTS.md) です。
 

@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
+from nook.services.collect_window import collect_date
 from nook.services.storage import StorageBackend
 
 DEFAULT_MARKDOWN_SEPARATOR = "\n\n---\n\n"
@@ -31,7 +32,8 @@ class CollectorStorage:
         if not sections:
             return False
 
-        target_day = day or date.today()
+        # 手動で収集日を指定したら、その日の Markdown として書く(#96)
+        target_day = day or collect_date()
         self.backend.write_markdown(
             service_name=self.service_name,
             day=target_day,

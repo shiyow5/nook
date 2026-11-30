@@ -13,6 +13,10 @@ on:
         description: "実行する collector(カンマ区切り)。空なら変数 NOOK_ENABLED_COLLECTORS"
         required: false
         default: ""
+      date:
+        description: "収集日(YYYY-MM-DD、#96)。失敗したタブを過去の週の分として作り直すときに指定する。空なら今日"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -49,6 +53,8 @@ jobs:
           # collector を指定した手動実行はそのまま動かして既定値だけ書き出す(publish)
           NOOK_COLLECTOR_SETTINGS: ${{ inputs.collectors && 'publish' || 'apply' }}
           NOOK_SCHEDULED_COLLECTORS: ${{ vars.NOOK_ENABLED_COLLECTORS }}
+          # 手動で指定した収集日(#96)。保存する日付と期間の起点になる。予定実行では空(今日)
+          NOOK_COLLECT_DATE: ${{ inputs.date }}
           NOOK_RUNTIME_MODE: local
           NOOK_STORAGE_BACKEND: s3
           BUCKET_NAME: ${{ vars.R2_BUCKET }}
