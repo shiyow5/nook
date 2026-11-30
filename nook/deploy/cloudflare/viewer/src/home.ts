@@ -186,7 +186,7 @@ export function buildHomeData(page: ViewerPage, today: string, context: HomeCont
   const picks = digestPicks.length > 0 ? digestPicks.slice(0, DIGEST_PICKS) : fallbackPicks(page, cards);
   const deepCard = digest?.deepDive ? cards.get(digest.deepDive.key) : undefined;
   const deepDive =
-    deepCard && digest?.deepDive
+    deepCard && digest?.deepDive && !deepCard.muted
       ? {
           ...deepCard,
           reason: digest.deepDive.reason,
@@ -367,7 +367,9 @@ function cardAttributes(card: HomeCard, className: string): string {
     .filter(Boolean)
     .join(" ");
   const tags = card.note?.tags ?? [];
-  return `class="${classes}" data-key="${escapeHtml(articleKey(card.appName, card.articleId))}" data-tags="${escapeHtml(JSON.stringify(tags))}"`;
+  // data-text は home.js が「興味なし」を押したあと、同じ決まり(matchesWord)で隠す記事を探すのに使う
+  const text = `${card.title} ${card.note?.gist ?? ""}`;
+  return `class="${classes}" data-key="${escapeHtml(articleKey(card.appName, card.articleId))}" data-tags="${escapeHtml(JSON.stringify(tags))}" data-text="${escapeHtml(text)}"`;
 }
 
 /** 「興味なし」のボタン。話題(先頭のタグ)ごと隠す。タグが無い記事には出さない。 */
@@ -412,12 +414,14 @@ ${why ? `            <span class="pick-why"><span class="why-label">なぜ読む
         </article>`;
     })
     .join("\n");
-  const readCount = picks.filter((pick) => pick.read).length;
-  const progress = data.picksFromDigest
+  // 進み具合は、隠す話題に当たらない(画面に出ている)記事だけで数える。home.js の updatePicksProgress と同じ
+  const shown = picks.filter((pick) => !pick.muted);
+  const readCount = shown.filter((pick) => pick.read).length;
+  const progress = data.picksFromDigest && shown.length > 0
     ? `
-      <div id="picks-progress" class="picks-progress" data-done="${readCount === picks.length ? "true" : "false"}">
-        <span id="picks-progress-text">${progressText(readCount, picks.length)}</span>
-        <span class="progress-track" aria-hidden="true"><span id="picks-progress-bar" class="progress-bar" style="width: ${Math.round((readCount / picks.length) * 100)}%"></span></span>
+      <div id="picks-progress" class="picks-progress" data-done="${readCount === shown.length ? "true" : "false"}">
+        <span id="picks-progress-text">${progressText(readCount, shown.length)}</span>
+        <span class="progress-track" aria-hidden="true"><span id="picks-progress-bar" class="progress-bar" style="width: ${Math.round((readCount / shown.length) * 100)}%"></span></span>
       </div>`
     : "";
   return `    <section class="home-section" aria-labelledby="picks-title">

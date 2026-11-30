@@ -22,6 +22,10 @@ const OVERVIEW_LEAD_CHARS = 160;
 const TAB_LEAD_CHARS = 600;
 /** 作っている最中の印。これより古い印は、途中で止まったものとみなして作り直す。 */
 const LOCK_TTL_MS = 3 * 60 * 1000;
+/** 作るのに失敗したあと、作り直さずに待つ時間。開くたびに Gemini を呼び続けないため。 */
+const FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
+/** Gemini の 1 回の呼び出しを打ち切る時間。 */
+const DIGEST_CALL_TIMEOUT_MS = 25_000;
 /** 日本語の文章を 1 分で読める字数の目安。 */
 const CHARS_PER_MINUTE = 500;
 
@@ -392,7 +396,9 @@ export async function generateDigest(args: {
   const idOf = new Map([...ids].map(([id, key]) => [key, id]));
   const reader = args.reader ?? EMPTY_READER;
   // 隠す話題に当たる記事は、5 本と深掘りの候補に入れない
-  const candidates = items.filter((item) => !reader.mutes.some((word) => matchesWord({ title: item.title }, word)));
+  const unmuted = items.filter((item) => !reader.mutes.some((word) => matchesWord({ title: item.title }, word)));
+  // すべて隠す話題に当たるときは、隠す話題を無視して選ぶ(候補が空だと毎回失敗するため)
+  const candidates = unmuted.length > 0 ? unmuted : items;
   const overview = generateJson({
     prompt: buildOverviewPrompt(
       candidates.map((item) => ({
@@ -406,6 +412,7 @@ export async function generateDigest(args: {
     ),
     schema: OVERVIEW_SCHEMA,
     ...args.llm,
+    timeoutMs: DIGEST_CALL_TIMEOUT_MS,
   }).then((value) => parseOverview(value, ids));
 
   const previousNotes = args.previous?.notes ?? {};
@@ -427,6 +434,7 @@ export async function generateDigest(args: {
           ),
           schema: NOTES_SCHEMA,
           ...args.llm,
+          timeoutMs: DIGEST_CALL_TIMEOUT_MS,
         });
         return parseNotes(value, ids);
       } catch (error) {
@@ -451,6 +459,7 @@ export async function generateDigest(args: {
         ),
         schema: STORIES_SCHEMA,
         ...args.llm,
+        timeoutMs: DIGEST_CALL_TIMEOUT_MS,
       });
       return { notes, stories: parseStories(value, ids) };
     } catch (error) {
@@ -488,23 +497,84 @@ export async function ensureDigest(args: {
   if (digestItems(args.page).length === 0 || (previous && !isDigestStale(previous, args.page))) {
     return previous;
   }
-  const lock = await args.bucket.get(lockKey(day));
-  if (lock) {
-    const startedAt = Date.parse(await lock.text());
-    if (Number.isFinite(startedAt) && args.now.getTime() - startedAt < LOCK_TTL_MS) {
-      return previous;
-    }
+  const lock = await acquireLock(args.bucket, day, args.now);
+  if (!lock) {
+    return previous;
   }
-  await args.bucket.put(lockKey(day), args.now.toISOString());
   try {
     const reader = args.loadReader ? await args.loadReader() : EMPTY_READER;
     const digest = await generateDigest({ ...args, previous, reader });
     await args.bucket.put(digestKey(day), JSON.stringify(digest), {
       httpMetadata: { contentType: "application/json; charset=utf-8" },
     });
+    await releaseLock(args.bucket, day, lock, null);
     return digest;
-  } finally {
-    await args.bucket.delete(lockKey(day));
+  } catch (error) {
+    // 失敗したら印を残し、しばらく作り直さない(開くたびに Gemini を呼び続けないため)
+    await releaseLock(args.bucket, day, lock, args.now);
+    throw error;
+  }
+}
+
+type LockBody = { token: string; startedAt: string; failedAt: string | null };
+type HeldLock = { token: string; etag: string };
+
+function parseLock(text: string): LockBody | null {
+  try {
+    const value = JSON.parse(text) as LockBody;
+    return typeof value.token === "string" && typeof value.startedAt === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 前の印がまだ有効か。作っている最中なら LOCK_TTL_MS、失敗したあとなら FAILURE_COOLDOWN_MS のあいだ有効。 */
+function lockIsActive(body: LockBody | null, now: Date): boolean {
+  if (!body) {
+    return false;
+  }
+  const since = Date.parse(body.failedAt ?? body.startedAt);
+  const ttl = body.failedAt ? FAILURE_COOLDOWN_MS : LOCK_TTL_MS;
+  return Number.isFinite(since) && now.getTime() - since < ttl;
+}
+
+/**
+ * 作る権利を取る。R2 の条件つき書き込みで、印が無いとき(または期限切れの印のまま変わっていないとき)だけ書けるので、
+ * 同時に開いた複数のタブや cron が重ねて作ることはない。取れなければ null。
+ */
+async function acquireLock(bucket: R2Bucket, day: string, now: Date): Promise<HeldLock | null> {
+  const token = crypto.randomUUID();
+  const body = JSON.stringify({ token, startedAt: now.toISOString(), failedAt: null } satisfies LockBody);
+  const created = await bucket.put(lockKey(day), body, { onlyIf: { etagDoesNotMatch: "*" } });
+  if (created) {
+    return { token, etag: created.etag };
+  }
+  const existing = await bucket.get(lockKey(day));
+  if (!existing) {
+    return null;
+  }
+  if (lockIsActive(parseLock(await existing.text()), now)) {
+    return null;
+  }
+  const replaced = await bucket.put(lockKey(day), body, { onlyIf: { etagMatches: existing.etag } });
+  return replaced ? { token, etag: replaced.etag } : null;
+}
+
+/** 自分の印のときだけ片付ける。失敗したとき(failedAt)は、消さずに失敗の印に書き換える。 */
+async function releaseLock(bucket: R2Bucket, day: string, lock: HeldLock, failedAt: Date | null): Promise<void> {
+  const current = await bucket.get(lockKey(day));
+  if (!current || current.etag !== lock.etag) {
+    return;
+  }
+  if (failedAt) {
+    const body = parseLock(await current.text());
+    await bucket.put(
+      lockKey(day),
+      JSON.stringify({ token: lock.token, startedAt: body?.startedAt ?? failedAt.toISOString(), failedAt: failedAt.toISOString() }),
+      { onlyIf: { etagMatches: lock.etag } },
+    );
+  } else {
+    await bucket.delete(lockKey(day));
   }
 }
 

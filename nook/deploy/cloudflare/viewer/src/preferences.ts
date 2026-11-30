@@ -51,11 +51,25 @@ export async function removePreference(db: D1Database, kind: PreferenceKind, wor
   await db.prepare("DELETE FROM reader_preferences WHERE kind = ? AND word_key = ?").bind(kind, word.toLowerCase()).run();
 }
 
-/** 記事が語に当たるか。タグは完全一致、題名と一言要約は部分一致(大文字小文字は区別しない)。 */
+/**
+ * 記事が語に当たるか。タグは完全一致。題名と一言要約は、英数字だけの語なら単語として一致するときだけ
+ * (「AI」で「Maintain」に当たらないように)、それ以外(日本語を含む語)は部分一致。大文字小文字は区別しない。
+ * public/home.js の matchesWord と同じ決まり。
+ */
 export function matchesWord(article: { title: string; gist?: string | null; tags?: string[] }, word: string): boolean {
-  const needle = word.toLowerCase();
+  const needle = word.trim().toLowerCase();
+  if (!needle) {
+    return false;
+  }
   if ((article.tags ?? []).some((tag) => tag.toLowerCase() === needle)) {
     return true;
   }
-  return `${article.title} ${article.gist ?? ""}`.toLowerCase().includes(needle);
+  const text = `${article.title} ${article.gist ?? ""}`.toLowerCase();
+  if (/^[a-z0-9][a-z0-9 .+#-]*$/.test(needle)) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // 語の最後が記号(C++ など)なら、後ろの境目は見ない(「C++26」にも当てる)
+    const tail = /[a-z0-9]$/.test(needle) ? "(?![a-z0-9])" : "";
+    return new RegExp(`(^|[^a-z0-9])${escaped}${tail}`).test(text);
+  }
+  return text.includes(needle);
 }

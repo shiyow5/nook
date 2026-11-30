@@ -7,14 +7,32 @@ const SEARCH_LIMIT = 50;
 const DIGEST_POLL_MS = 6000;
 const DIGEST_POLL_LIMIT_MS = 4 * 60 * 1000;
 
-/** 隠す話題に当たるか。preferences.ts の matchesWord と同じ決まり(タグは完全一致)。 */
-function cardHasTag(card, tag) {
-  try {
-    const tags = JSON.parse(card.dataset.tags || "[]");
-    return tags.some((value) => String(value).toLowerCase() === tag.toLowerCase());
-  } catch {
+/** 語に当たるか。src/preferences.ts の matchesWord と同じ決まり(タグは完全一致、英数字の語は単語単位)。 */
+function matchesWord(article, word) {
+  const needle = word.trim().toLowerCase();
+  if (!needle) {
     return false;
   }
+  if ((article.tags || []).some((tag) => String(tag).toLowerCase() === needle)) {
+    return true;
+  }
+  const text = (article.text || "").toLowerCase();
+  if (/^[a-z0-9][a-z0-9 .+#-]*$/.test(needle)) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const tail = /[a-z0-9]$/.test(needle) ? "(?![a-z0-9])" : "";
+    return new RegExp(`(^|[^a-z0-9])${escaped}${tail}`).test(text);
+  }
+  return text.includes(needle);
+}
+
+function cardMatches(card, word) {
+  let tags = [];
+  try {
+    tags = JSON.parse(card.dataset.tags || "[]");
+  } catch {
+    tags = [];
+  }
+  return matchesWord({ tags, text: card.dataset.text || "" }, word);
 }
 
 // まとめの呼び名(今週 / 今日)。サーバーの DIGEST_PERIOD_LABEL を #home-state から受け取る
@@ -83,6 +101,7 @@ function updatePicksProgress() {
     (card) => !card.classList.contains("is-muted") || document.body.classList.contains("show-muted"),
   );
   const read = cards.filter((card) => card.classList.contains("is-read")).length;
+  document.getElementById("picks-progress").hidden = cards.length === 0;
   text.textContent = progressText(read, cards.length);
   bar.style.width = `${cards.length ? Math.round((read / cards.length) * 100) : 0}%`;
   document.getElementById("picks-progress").dataset.done = String(cards.length > 0 && read >= cards.length);
@@ -124,7 +143,7 @@ function showToast(message, actionLabel, action) {
 
 function setTagMuted(tag, muted) {
   document.querySelectorAll("#home-sections [data-tags]").forEach((card) => {
-    if (cardHasTag(card, tag)) {
+    if (cardMatches(card, tag)) {
       card.classList.toggle("is-muted", muted);
     }
   });
@@ -278,6 +297,6 @@ function startHome() {
 }
 
 if (typeof window !== "undefined") {
-  window.__nookHomeTestHooks = { shiftHomeDay, searchHomeArticles, lastReadHref, progressText };
+  window.__nookHomeTestHooks = { shiftHomeDay, searchHomeArticles, lastReadHref, progressText, matchesWord };
   document.addEventListener("DOMContentLoaded", startHome);
 }

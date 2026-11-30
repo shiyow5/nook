@@ -47,7 +47,7 @@ import {
 } from "./practice";
 import { readDigest } from "./digest";
 import { buildHomeData, HOME_SHELL, renderHomeBody } from "./home";
-import { digestNotesForPage, latestDeepDive, loadHomeContext, scheduleDigest } from "./homeContext";
+import { digestNotesForPage, latestDeepDive, loadHomeContext } from "./homeContext";
 import { addPreference, listPreferences, parsePreferenceInput, removePreference } from "./preferences";
 import { INDEX_SHELL, renderIndexBody } from "./page";
 import { loadingMessage, renderShellHead, streamPage } from "./shell";
@@ -276,14 +276,13 @@ function renderHome(env: NookEnv, day: string, today: string, url: URL, deps: Ap
   );
 }
 
-/** ホームが「まとめを作っています」のあいだ、できたかどうかを確かめる(#86)。止まっていれば作り直す。 */
+/**
+ * ホームが「まとめを作っています」のあいだ、できたかどうかを確かめる(#86)。読むだけで、作り始めはしない
+ * (作るのはホームを開いたときと cron だけ。GET で Gemini を呼ばないため)。
+ */
 async function digestState(env: NookEnv, url: URL, deps: AppDeps): Promise<Response> {
   const day = resolveDay(url.searchParams.get("date"), deps.now());
   const digest = await readDigest(env.NOOK_BUCKET, day);
-  if (!digest) {
-    const page = await loadViewerPage(env.NOOK_BUCKET, viewerServiceNames(env), day);
-    scheduleDigest({ env, page, digest, now: deps.now(), fetchFn: deps.fetch, background: deps.background });
-  }
   return Response.json(
     { status: digest ? "ready" : env.GOOGLE_API_KEY ? "pending" : "unavailable" },
     { headers: { "cache-control": "no-store" } },

@@ -205,7 +205,41 @@ describe("weekly digest generation (#86)", () => {
 
     await expect(runScheduledDigest(testEnv(), DAY, fake.deps.now(), fake.deps.fetch)).rejects.toThrow();
     expect(await env.NOOK_BUCKET.get(digestKey(DAY))).toBeNull();
+    const lock = JSON.parse(await ((await env.NOOK_BUCKET.get(`_state/digest/${DAY}.lock`)) as R2ObjectBody).text());
+    expect(lock.failedAt).toBe("2026-11-30T03:00:00.000Z");
+  });
+
+  it("waits 15 minutes after a failure before calling Gemini again (review of #88)", async () => {
+    const failing = geminiDeps({ failOverview: true });
+    await expect(runScheduledDigest(testEnv(), DAY, failing.deps.now(), failing.deps.fetch)).rejects.toThrow();
+
+    const soon = geminiDeps();
+    await runScheduledDigest(testEnv(), DAY, new Date("2026-11-30T03:10:00Z"), soon.deps.fetch);
+    const later = geminiDeps();
+    await runScheduledDigest(testEnv(), DAY, new Date("2026-11-30T03:16:00Z"), later.deps.fetch);
+
+    expect(soon.geminiCalls()).toHaveLength(0);
+    expect(later.geminiCalls()).toHaveLength(4);
+    expect(await env.NOOK_BUCKET.get(digestKey(DAY))).not.toBeNull();
     expect(await env.NOOK_BUCKET.get(`_state/digest/${DAY}.lock`)).toBeNull();
+  });
+
+  it("builds only once when several requests start at the same time", async () => {
+    const fakes = [geminiDeps(), geminiDeps(), geminiDeps()];
+
+    await Promise.all(fakes.map((fake) => runScheduledDigest(testEnv(), DAY, fake.deps.now(), fake.deps.fetch)));
+
+    expect(fakes.reduce((sum, fake) => sum + fake.geminiCalls().length, 0)).toBe(4);
+  });
+
+  it("does not start building from the status endpoint", async () => {
+    const fake = geminiDeps();
+
+    const state = await (await handleRequest(request(`/api/digest?date=${DAY}`), testEnv(), fake.deps)).json();
+
+    expect(state).toEqual({ status: "pending" });
+    expect(fake.background).toHaveLength(0);
+    expect(fake.geminiCalls()).toHaveLength(0);
   });
 
   it("starts building in the background when the home has no digest, and reports it via /api/digest", async () => {
@@ -449,5 +483,31 @@ describe("story grouping prompt (#86)", () => {
     expect(prompt).toMatch(/\[a\d\] \(国内\) 国内の一本目 — 一言 a\d \[国内\]/);
     expect(prompt).toContain("話題を 4〜6 個");
     expect(prompt).toContain("trend");
+  });
+});
+
+describe("matching words (review of #88)", () => {
+  it("matches tags exactly, English words as whole words, and Japanese words as substrings", async () => {
+    const { matchesWord } = await import("../src/preferences");
+
+    expect(matchesWord({ title: "How to maintain Rails apps", tags: [] }, "AI")).toBe(false);
+    expect(matchesWord({ title: "New AI chip", tags: [] }, "ai")).toBe(true);
+    expect(matchesWord({ title: "x", tags: ["LLM"] }, "llm")).toBe(true);
+    expect(matchesWord({ title: "Go 1.30 released", tags: [] }, "Go")).toBe(true);
+    expect(matchesWord({ title: "Google が発表", tags: [] }, "Go")).toBe(false);
+    expect(matchesWord({ title: "C++26 の新機能", tags: [] }, "C++")).toBe(true);
+    expect(matchesWord({ title: "強化学習の入門", tags: [] }, "強化学習")).toBe(true);
+  });
+
+  it("leaves a muted pick out of the progress count", async () => {
+    const fake = await buildDigest();
+    const digest = (await readDigest(env.NOOK_BUCKET, DAY)) as Digest;
+    const muted = digest.picks.find((pick) => pick.key.startsWith("tech_news:"));
+    expect(muted).toBeTruthy();
+    await env.DB.prepare("INSERT INTO reader_preferences (kind, word, word_key, created_at) VALUES ('mute', 'Rust', 'rust', '2026-11-30T00:00:00Z')").run();
+
+    const html = await (await handleRequest(request(`/?date=${DAY}`), testEnv(), fake.deps)).text();
+
+    expect(html).toContain("2 本中 0 本を読みました");
   });
 });

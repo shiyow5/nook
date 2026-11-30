@@ -159,6 +159,8 @@ export async function generateJson(args: {
   apiKey: string;
   llmModel: string;
   fetchFn: FetchFn;
+  /** 指定すると、この時間で呼び出しを打ち切る。 */
+  timeoutMs?: number;
 }): Promise<unknown> {
   const model = resolveGeminiModel(args.llmModel);
   const response = await args.fetchFn(
@@ -170,6 +172,7 @@ export async function generateJson(args: {
         contents: [{ role: "user", parts: [{ text: args.prompt }] }],
         generationConfig: { responseMimeType: "application/json", responseSchema: args.schema },
       }),
+      ...(args.timeoutMs ? { signal: AbortSignal.timeout(args.timeoutMs) } : {}),
     },
   );
   if (!response.ok) {

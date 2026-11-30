@@ -96,14 +96,21 @@ export async function loadHomeContext(args: {
   background: Background;
 }): Promise<HomeContext> {
   const { env, page } = args;
+  // 既読や興味の読み込みに失敗しても、ホームは出す(それぞれ空として扱う)
+  const fallback = <T>(name: string, value: T) => (error: unknown) => {
+    logEvent("warn", { event: "home_context_failed", part: name, error: String(error) });
+    return value;
+  };
   const [digest, viewed, preferences] = await Promise.all([
     readDigest(env.NOOK_BUCKET, page.date),
-    viewedKeysOnDay(env.DB, page.date),
-    listPreferences(env.DB),
+    viewedKeysOnDay(env.DB, page.date).catch(fallback("viewed", new Set<string>())),
+    listPreferences(env.DB).catch(fallback("preferences", { interest: [], mute: [] })),
   ]);
   scheduleDigest({ ...args, digest });
   const deep = digest?.deepDive ? splitArticleKey(digest.deepDive.key) : null;
-  const deepDivePractice = deep ? await countPracticeSessions(env.DB, deep.appName, page.date, deep.articleId) : 0;
+  const deepDivePractice = deep
+    ? await countPracticeSessions(env.DB, deep.appName, page.date, deep.articleId).catch(fallback("practice", 0))
+    : 0;
   return {
     digest,
     digestStatus: digestStatus(digest, Boolean(env.GOOGLE_API_KEY), hasArticles(page)),
