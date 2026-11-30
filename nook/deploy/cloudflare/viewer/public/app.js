@@ -982,6 +982,8 @@ function startViewer() {
       chip.disabled = !article || pending;
     });
     const messages = article ? runtime.chats[chatKey(article)] || [] : [];
+    // やり取りが無いあいだ、スマホのシートは中身の高さにする(#100)。送ったら今までの高さに戻す
+    el.chatPanel.classList.toggle("is-empty", messages.length === 0 && !pending);
     el.chatLog.replaceChildren(
       ...messages.map((message) => {
         if (message.role === "assistant") {

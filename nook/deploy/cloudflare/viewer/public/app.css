@@ -336,6 +336,14 @@ a.menu-item:hover, button.menu-item:hover { background: var(--bg); color: var(--
   body.sheet-open { overflow: hidden; }
   .study-backdrop:not([hidden]) { touch-action: none; }
   .chat-form textarea { font-size: 16px; }
+  /* チャット(#100): やり取りが無いあいだは中身の高さにし、送信ボタンを入力欄の右に並べる */
+  .chat-panel.is-empty:not(.sheet-full) { height: auto; max-height: 62vh; }
+  .chat-panel.is-empty .chat-log { display: none; }
+  .chat-panel.is-empty .chat-form { margin-top: 0; }
+  .chat-panel { gap: 12px; }
+  .chat-panel .chat-form { flex-direction: row; align-items: flex-end; }
+  .chat-panel .chat-form textarea { flex: 1; min-width: 0; min-height: 48px; height: 72px; }
+  .chat-panel .chat-form .primary-button { flex: none; min-height: 48px; }
 }
 
 /* 設定画面(#7) */
