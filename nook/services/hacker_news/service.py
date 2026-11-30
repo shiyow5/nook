@@ -2,7 +2,6 @@ import inspect
 import json
 import os
 import re
-import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,6 +9,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
 from nook.services.thumbnail import image_from_soup, thumbnail_markdown
@@ -156,58 +156,51 @@ class HackerNewsRetriever:
             処理されたストーリーのリスト。
         """
         top_story_ids = self._get_top_storie_ids()[: Config.hacker_news_num_top_stories]
+        # 記事の取得と要約を上限つきで並行に行う。並びは ID の順のまま(#84)
+        results = bounded_map(self._build_story, top_story_ids)
+        return [story for story in results if story is not None]
 
-        stories: list[Story] = []
-        for story_id in top_story_ids:
-            story_data = self._get_story(story_id)
-            # story_dataがNoneの場合や"score"がない場合はスキップ
-            if not story_data or "score" not in story_data:
-                print(f"Skipping story {story_id}: Invalid data")
-                continue
+    def _build_story(self, story_id: int) -> Story | None:
+        """1 本の投稿を取得して要約する。対象外なら None。"""
+        story_data = self._get_story(story_id)
+        # story_dataがNoneの場合や"score"がない場合はスキップ
+        if not story_data or "score" not in story_data:
+            print(f"Skipping story {story_id}: Invalid data")
+            return None
 
-            if story_data["score"] < 20:
-                continue
+        if story_data["score"] < 20:
+            return None
 
-            title = story_data.get("title", "No Title")
-            score = story_data["score"]
-            url = story_data.get("url")
-            hn_text = story_data.get("text")
-            summary = None
+        title = story_data.get("title", "No Title")
+        score = story_data["score"]
+        url = story_data.get("url")
+        hn_text = story_data.get("text")
+        summary = None
 
-            if hn_text:
-                # HN自体にテキストがある場合
-                cleaned_text = self._cleanse_text(hn_text)
-                if (
-                    100 < len(cleaned_text) < 10000
-                ):  # 長すぎる/短すぎるテキストは要約しない
-                    print(f"Summarizing HN text for story {story_id}: {title[:50]}...")
-                    summary = self._summarize_content(title, cleaned_text)
-                else:
-                    summary = cleaned_text  # 要約せず、クレンジングしたテキストを使用
-            elif url:
-                # URLのみの場合、リンク先の記事を要約
-                print(f"Retrieving and summarizing URL for story {story_id}: {url}")
-                summary = self._summarize_story_url(
-                    url, title, story_data.get("kids") or []
-                )
-                time.sleep(2)  # LLM API のレート制限対策
-
-            # summaryがNoneのままの場合（テキストもURLもなく要約できなかった、またはエラー発生）はスキップしない
-            # textフィールドには要約結果 or クレンジングされたHNテキスト or Noneが入る
-            stories.append(
-                Story(
-                    title=title,
-                    score=score,
-                    url=url,
-                    text=summary,  # HNテキストがあった場合はその要約orクレンジング結果、URLの場合は記事の要約
-                    story_id=story_id,
-                    image=self._page_images.get(url) if url else None,
-                )
+        if hn_text:
+            # HN自体にテキストがある場合
+            cleaned_text = self._cleanse_text(hn_text)
+            if 100 < len(cleaned_text) < 10000:  # 長すぎる/短すぎるテキストは要約しない
+                print(f"Summarizing HN text for story {story_id}: {title[:50]}...")
+                summary = self._summarize_content(title, cleaned_text)
+            else:
+                summary = cleaned_text  # 要約せず、クレンジングしたテキストを使用
+        elif url:
+            # URLのみの場合、リンク先の記事を要約
+            print(f"Retrieving and summarizing URL for story {story_id}: {url}")
+            summary = self._summarize_story_url(
+                url, title, story_data.get("kids") or []
             )
-            # 処理の間に短い待機を入れる（API制限回避）
-            time.sleep(0.5)
 
-        return stories
+        # textフィールドには要約結果 or クレンジングされたHNテキスト or Noneが入る
+        return Story(
+            title=title,
+            score=score,
+            url=url,
+            text=summary,
+            story_id=story_id,
+            image=self._page_images.get(url) if url else None,
+        )
 
     def _fetch_article_text(self, url: str) -> tuple[str, str | None]:
         """リンク先の本文を取る。読めなかったときは (途中まで取れた本文, 日本語の理由) を返す。"""

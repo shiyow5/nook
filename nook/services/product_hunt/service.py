@@ -8,6 +8,7 @@ from gql import Client, gql
 from gql.transport.aiohttp import AIOHTTPTransport
 
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.llm_client import create_client
 from nook.services.runtime_secrets import require_runtime_secret
 from nook.services.storage import build_storage_backend
@@ -30,8 +31,6 @@ class Config:
     product_hunt_oauth_url = "https://api.producthunt.com/v2/oauth/token"  # OAuth URL
     summary_index_s3_key_format = "product_hunt/{date}.md"
     min_votes_threshold: int = 20
-    llm_api_sleep_seconds: float = 2.0
-    product_hunt_api_sleep_seconds: float = 0.5
     graphql_fetch_limit: int = 50
     summary_max_chars: int = 50
     summary_input_max_chars: int = 10000
@@ -122,7 +121,6 @@ class ProductHuntRetriever:
             print("No products found on Product Hunt today or error fetching.")
             return
 
-        products: list[Product] = []
         # Correctly access the list of edges
         edges = products_data.get("posts", {}).get(
             "edges", []
@@ -131,53 +129,47 @@ class ProductHuntRetriever:
             print("No product edges found in the response.")
             return
 
-        for post_edge in edges:
-            node = post_edge.get("node")
-            if not node:
-                continue
-
+        nodes = [
+            node
+            for node in (post_edge.get("node") for post_edge in edges)
             # 投票数が一定数以上のものだけフィルタリング
-            if node.get("votesCount", 0) < Config.min_votes_threshold:
-                continue
-
-            print(
-                f"Processing product: {node.get('name')} (Votes: {node.get('votesCount')})"
-            )
-
-            # LLM で説明文を生成
-            # Use description if available, otherwise fallback to tagline
-            content_to_summarize = node.get("description") or node.get("tagline")
-            if not content_to_summarize:
-                summary = "No description or tagline provided."
-            else:
-                # _summarize_product is synchronous and uses the shared LLM client.
-                summary = self._summarize_product(
-                    node.get("name", "No Name"), content_to_summarize
-                )
-                await asyncio.sleep(Config.llm_api_sleep_seconds)  # Use config value
-
-            products.append(
-                Product(
-                    id=node.get("id"),
-                    name=node.get("name", "N/A"),
-                    tagline=node.get("tagline", "N/A"),
-                    description=summary,  # 生成した要約
-                    website=node.get("website", "#"),  # Use website URL if available
-                    votes_count=node.get("votesCount", 0),
-                    thumbnail_url=node.get("thumbnail", {}).get("url")
-                    if node.get("thumbnail")
-                    else None,
-                )
-            )
-            await asyncio.sleep(
-                Config.product_hunt_api_sleep_seconds
-            )  # Use config value
+            if node and node.get("votesCount", 0) >= Config.min_votes_threshold
+        ]
+        # 要約は上限つきで並行に行う(LLM の呼び出しは同期なので別スレッドで)。
+        # 決まった秒数の待ちはやめ、429 は LLM クライアントの再試行で受け止める(#84)
+        products: list[Product] = await asyncio.to_thread(
+            bounded_map, self._product_from_node, nodes
+        )
 
         # 投票数で降順ソート
         products.sort(key=lambda p: p.votes_count, reverse=True)
 
         styled_products = [self._stylize_product(product) for product in products]
         self._store_summaries(styled_products)
+
+    def _product_from_node(self, node: dict) -> Product:
+        print(
+            f"Processing product: {node.get('name')} (Votes: {node.get('votesCount')})"
+        )
+        # Use description if available, otherwise fallback to tagline
+        content_to_summarize = node.get("description") or node.get("tagline")
+        if not content_to_summarize:
+            summary = "No description or tagline provided."
+        else:
+            summary = self._summarize_product(
+                node.get("name", "No Name"), content_to_summarize
+            )
+        return Product(
+            id=node.get("id"),
+            name=node.get("name", "N/A"),
+            tagline=node.get("tagline", "N/A"),
+            description=summary,  # 生成した要約
+            website=node.get("website", "#"),  # Use website URL if available
+            votes_count=node.get("votesCount", 0),
+            thumbnail_url=node.get("thumbnail", {}).get("url")
+            if node.get("thumbnail")
+            else None,
+        )
 
     # Make this method async as it uses the async client
     async def _get_daily_top_products(self) -> dict | None:

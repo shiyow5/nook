@@ -62,6 +62,11 @@ jobs:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           # 同じ入力の要約は R2 の _state/llm_cache/ から再利用し、LLM を呼ばない(#2)
           NOOK_LLM_RESPONSE_CACHE: enabled
+          # collector はスレッドで同時に動かす(#84)。1 つの collector の中では記事の取得と
+          # 要約を最大 NOOK_COLLECTOR_WORKERS 本ずつ並行に行い、プロセス全体で Gemini を
+          # 同時に呼ぶのは NOOK_LLM_CONCURRENCY 本まで。429 / 5xx は間隔を広げて再試行する
+          NOOK_COLLECTOR_WORKERS: "4"
+          NOOK_LLM_CONCURRENCY: "8"
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
           REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}

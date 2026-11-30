@@ -1,3 +1,4 @@
+import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -75,6 +76,9 @@ class FilesystemStorageBackend:
         return self.data_dir / "_state" / service_name / key
 
 
+_BOTO3_CLIENT_LOCK = threading.Lock()
+
+
 @dataclass(slots=True)
 class S3StorageBackend:
     bucket_name: str
@@ -91,7 +95,10 @@ class S3StorageBackend:
             )
             if value
         }
-        self._client = boto3.client("s3", **client_options)
+        # boto3 の既定セッションからの client 作成はスレッドセーフではない。collector を
+        # 並行に動かすので作成だけ直列にする(できた client はスレッド間で共有してよい)(#84)
+        with _BOTO3_CLIENT_LOCK:
+            self._client = boto3.client("s3", **client_options)
 
     def read_markdown_record(
         self,

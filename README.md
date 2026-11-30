@@ -34,7 +34,7 @@
 
 ```text
 GitHub Actions(.github/workflows/collect.yml、毎週月曜 06:17 JST と手動実行)
-  └─ Python の collector(nook/services/*)
+  └─ Python の collector(nook/services/*、タブごとに同時に動かす)
        ├─ Gemini API で要約(同じ入力は R2 のキャッシュを使う)
        └─ Markdown と状態を R2 に保存(S3 互換 API)
 
@@ -72,6 +72,8 @@ npm run deploy          # viewer を手元から Cloudflare にデプロイ(普�
 ```
 
 viewer は main にマージされると、GitHub Actions の `deploy-viewer` が検査を通してから自動でデプロイします。
+
+収集では collector(タブ)をすべて同時に動かし、各 collector の中でも記事の取得と要約を 4 本ずつ並行に進めます。Gemini を同時に呼ぶのは全体で 8 本までで、混雑して 429 や 5xx が返ったときは間隔を広げながら最大 7 回まで試します。ログの各行の先頭には `[tech_news]` のように collector 名が付きます。本数は `collect.yml` の `NOOK_COLLECTOR_WORKERS` と `NOOK_LLM_CONCURRENCY` で変えられます。
 
 Discord の Webhook を GitHub Secrets(`DISCORD_WEBHOOK_URL`)に登録すると、予定実行の収集の件数・注目の記事・失敗を通知します(手順は docs/CLOUDFLARE.md)。
 

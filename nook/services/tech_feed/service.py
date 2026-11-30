@@ -11,6 +11,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -73,20 +74,34 @@ class TechFeed:
         self._threshold = datetime.now() - timedelta(days=Config.threshold_days)
 
     def __call__(self) -> None:
-        markdowns = []
-        for feed_name, feed_url in self._tech_feed_urls.items():
-            feed_parser: feedparser.FeedParserDict = feedparser.parse(feed_url)
-            entries = self._filter_entries(feed_parser)
-            if len(entries) > Config.tech_feed_max_entries_per_day:
-                entries = entries[: Config.tech_feed_max_entries_per_day]
+        # 記事の取得と要約を上限つきで並行に行い、並びはフィードの順のままにする(#84)
+        feeds = list(self._tech_feed_urls.items())
+        entries_per_feed = bounded_map(self._fetch_feed_entries, feeds)
+        candidates = [
+            (entry, feed_name)
+            for (feed_name, _), entries in zip(feeds, entries_per_feed, strict=True)
+            for entry in entries
+        ]
+        results = bounded_map(self._process_entry, candidates)
+        self._store_summaries([markdown for markdown in results if markdown])
 
-            for entry in entries:
-                article = self._retrieve_article(entry, feed_name=feed_name)
-                self._storage.write_source_text(article.url, article.text)
-                article.summary = self._summarize_article(article)
-                markdowns.append(self._stylize_article(article))
-                time.sleep(2)
-        self._store_summaries(markdowns)
+    def _fetch_feed_entries(self, feed: tuple[str, str]) -> list[dict[str, Any]]:
+        _, feed_url = feed
+        feed_parser: feedparser.FeedParserDict = feedparser.parse(feed_url)
+        entries = self._filter_entries(feed_parser)
+        return entries[: Config.tech_feed_max_entries_per_day]
+
+    def _process_entry(self, candidate: tuple[dict[str, Any], str]) -> str | None:
+        entry, feed_name = candidate
+        try:
+            article = self._retrieve_article(entry, feed_name=feed_name)
+        except Exception as e:
+            print(f"Error processing entry {entry.get('link', 'N/A')}: {e}")
+            traceback.print_exc()
+            return None
+        self._storage.write_source_text(article.url, article.text)
+        article.summary = self._summarize_article(article)
+        return self._stylize_article(article)
 
     def _filter_entries(
         self, feed_parser: feedparser.FeedParserDict
@@ -112,7 +127,7 @@ class TechFeed:
 
     def _retrieve_article(self, entry: dict[str, Any], feed_name: str) -> Article:
         try:
-            response = requests.get(entry.link)
+            response = requests.get(entry.link, timeout=15)
             soup = BeautifulSoup(response.text, "html.parser")
             text = "\n".join(
                 [

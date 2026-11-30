@@ -1,6 +1,5 @@
 import inspect
 import os
-import time
 import traceback
 from dataclasses import dataclass
 
@@ -8,6 +7,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -67,25 +67,47 @@ class GithubTrending:
         self._client = create_client()
 
     def __call__(self) -> None:
-        markdowns = []
-        for language in self._languages:
-            try:
-                new_repositories = self._retrieve_repositories(
-                    Config.url_format.format(language=language),
-                )
-                markdowns += [
-                    self._stylize_repository_info(repository)
-                    for repository in new_repositories
-                ]
-                time.sleep(1)
-            except Exception as e:
-                print(f"Error processing language {language}: {e}")
-                traceback.print_exc()
-                continue
+        # 言語ごとのページの取得、README の取得と要約を上限つきで並行に行う。
+        # 並びは言語の順・ランキングの順のまま(#84)
+        repositories_per_language = bounded_map(
+            self._repositories_for_language, self._languages
+        )
+        repositories = [
+            repository
+            for repositories in repositories_per_language
+            for repository in repositories
+        ]
+        bounded_map(self._enrich_repository, repositories)
+        markdowns = [
+            self._stylize_repository_info(repository) for repository in repositories
+        ]
         self._store_summaries(markdowns)
 
+    def _repositories_for_language(self, language: str) -> list[Repository]:
+        try:
+            return self._retrieve_repositories(
+                Config.url_format.format(language=language),
+            )
+        except Exception as e:
+            print(f"Error processing language {language}: {e}")
+            traceback.print_exc()
+            return []
+
+    def _enrich_repository(self, repo: Repository) -> None:
+        """README を読み、要約を `repo` に入れる。"""
+        try:
+            print(f"Processing repository: {repo.name}")
+            print(f"  Fetching README for {repo.name}...")
+            repo.readme_content = self._fetch_readme(repo.link)
+            self._storage.write_source_text(repo.link, repo.readme_content)
+            print(f"  Summarizing {repo.name}...")
+            repo.summary = self._summarize_repository(repo)
+        except Exception as e:
+            print(f"Error processing repository {repo.name}: {e}")
+            traceback.print_exc()
+
     def _retrieve_repositories(self, url: str) -> list[Repository]:
-        response = requests.get(url)
+        response = requests.get(url, timeout=30)
         soup = BeautifulSoup(response.text, "html.parser")
 
         repositories = []
@@ -133,20 +155,6 @@ class GithubTrending:
                     stars=stars,
                 ),
             )
-
-        # Fetch README and Summarize each repository
-        for repo in repositories:
-            print(f"Processing repository: {repo.name}")
-            # Fetch README
-            print(f"  Fetching README for {repo.name}...")
-            repo.readme_content = self._fetch_readme(repo.link)
-            self._storage.write_source_text(repo.link, repo.readme_content)
-            time.sleep(1)  # Sleep after fetching README
-
-            # Summarize
-            print(f"  Summarizing {repo.name}...")
-            repo.summary = self._summarize_repository(repo)
-            time.sleep(2)  # Sleep after summarizing
 
         return repositories
 

@@ -168,7 +168,7 @@ def test_run_collectors_continues_after_failure_and_reports_failed_names() -> No
 
     failed = run_collectors(["tech_feed", "tech_news"], runner=fake_runner)
 
-    assert calls == ["tech_feed", "tech_news"]
+    assert sorted(calls) == ["tech_feed", "tech_news"]
     assert failed == ["tech_feed"]
 
 

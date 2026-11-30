@@ -1,12 +1,12 @@
 import inspect
 import os
-import time
 from dataclasses import dataclass, field
 from typing import Literal
 
 import praw
 
 from nook.services.collector_storage import CollectorStorage
+from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
 from nook.services.llm_client import create_client
 from nook.services.reddit_explorer.summary_schema import (
@@ -65,17 +65,20 @@ class RedditExplorer:
         self._subreddits = Config.load_subreddits()
 
     def __call__(self) -> None:
-        markdowns = []
-        posts = self._collect_posts()
-        for post in self._sort_posts_by_upvotes(posts):
+        posts = self._sort_posts_by_upvotes(self._collect_posts())
+        # PRAW はスレッドセーフではないので、Reddit への問い合わせは順に行う。
+        # 待ちは PRAW がレート制限に合わせて入れる(#84)
+        for post in posts:
             post.comments = self._retrieve_top_comments_of_post(post.id)
             # Workers からは reddit.com を読めないので、チャット用に本文とコメントを残す(#34)
             self._storage.write_source_text(post.permalink, _source_text(post))
-            post.summary = self._summarize_reddit_post(post)
-            markdowns.append(self._stylize_post(post))
-            time.sleep(5)
-
+        # 要約だけを上限つきで並行に行う。並びは upvotes の順のまま
+        markdowns = bounded_map(self._summarize_and_stylize, posts)
         self._store_summaries(markdowns)
+
+    def _summarize_and_stylize(self, post: RedditPost) -> str:
+        post.summary = self._summarize_reddit_post(post)
+        return self._stylize_post(post)
 
     def _collect_posts(self) -> list[RedditPost]:
         posts: list[RedditPost] = []
