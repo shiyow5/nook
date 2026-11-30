@@ -35,10 +35,12 @@ function normalizeFeeds(rss) {
 
 /** 初期値と同じものは送らず、変えた部分だけを保存する(TOML を直したときに反映されるように)。 */
 function buildSettingsPayload(working, defaults, rssServices) {
+  // 既定(既定でオフの一覧 #94 以外はオン)と違うものだけを保存する
+  const offByDefault = new Set(defaults.disabled_by_default || []);
   const collectors = {};
   for (const [name, enabled] of Object.entries(working.collectors)) {
-    if (!enabled) {
-      collectors[name] = { enabled: false };
+    if (enabled === offByDefault.has(name)) {
+      collectors[name] = { enabled };
     }
   }
   const rss = {};
@@ -114,7 +116,10 @@ function startSettings() {
 
   let working = {
     collectors: Object.fromEntries(
-      defaults.collectors.map((name) => [name, saved.collectors?.[name]?.enabled !== false]),
+      defaults.collectors.map((name) => [
+        name,
+        saved.collectors?.[name]?.enabled ?? !(defaults.disabled_by_default || []).includes(name),
+      ]),
     ),
     rss: Object.fromEntries(rssServices.map((service) => [service, clone(saved.rss?.[service] || defaults.rss[service])])),
   };
@@ -148,6 +153,12 @@ function startSettings() {
     desc.className = "collector-desc";
     desc.textContent = state.tab_meta[name]?.description || name;
     info.append(title, desc);
+    if ((defaults.disabled_by_default || []).includes(name)) {
+      const note = document.createElement("span");
+      note.className = "collector-note";
+      note.textContent = "いまは収集する方法が無いため、既定でオフにしています";
+      info.append(note);
+    }
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "switch";
