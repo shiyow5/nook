@@ -28,6 +28,7 @@ export function renderSettingsHtml(
   <link rel="icon" type="image/svg+xml" href="${ICON_URL}/svg?seed=nook">
   <link rel="stylesheet" href="/static/app.css?v=${version}">
   <script defer src="/static/settings.js?v=${version}"></script>
+  <script defer src="/static/preferences.js?v=${version}"></script>
 </head>
 <body class="settings-page">
   ${iconSprite()}
@@ -44,6 +45,7 @@ export function renderSettingsHtml(
     <nav class="settings-toc" aria-label="設定の目次">
       <a href="#collectors-title">収集対象</a>
       <a href="#feeds-title">フィードとキーワード</a>
+      <a href="#preferences-title">興味のある話題</a>
     </nav>
     <section class="settings-card" aria-labelledby="collectors-title">
       <h2 id="collectors-title">収集対象</h2>
@@ -85,6 +87,29 @@ export function renderSettingsHtml(
           <button class="primary-button" type="submit">追加する</button>
         </div>
       </form>
+    </section>
+    <section id="preferences" class="settings-card" aria-labelledby="preferences-title">
+      <h2 id="preferences-title">興味のある話題</h2>
+      <p class="settings-note">ここに入れた語を題名・一言要約・タグに含む記事を、ホームのタブの中で先に出します。「隠す話題」に入れた語の記事はホームで畳みます。ホームのカードの目のボタンからも隠せます。変更はすぐ保存されます。</p>
+      <div class="preference-group">
+        <h3>興味のある語</h3>
+        <ul id="interest-list" class="chip-list" aria-live="polite"></ul>
+        <form id="interest-add" class="chip-add" data-kind="interest">
+          <label class="visually-hidden" for="interest-word">興味のある語</label>
+          <input id="interest-word" type="text" maxlength="40" placeholder="例: Rust、強化学習" required>
+          <button class="text-button" type="submit">追加</button>
+        </form>
+      </div>
+      <div class="preference-group">
+        <h3>隠す話題</h3>
+        <ul id="mute-list" class="chip-list" aria-live="polite"></ul>
+        <form id="mute-add" class="chip-add" data-kind="mute">
+          <label class="visually-hidden" for="mute-word">隠す話題</label>
+          <input id="mute-word" type="text" maxlength="40" placeholder="例: 暗号資産" required>
+          <button class="text-button" type="submit">追加</button>
+        </form>
+      </div>
+      <p id="preferences-error" class="settings-note is-error" role="alert" hidden></p>
     </section>
     <p id="settings-empty" class="empty-state" hidden>まだ設定の初期値がありません。次の収集(毎週月曜 6:17、または手動の収集)が終わると編集できるようになります。</p>
   </main>

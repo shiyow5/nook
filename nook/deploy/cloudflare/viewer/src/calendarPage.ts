@@ -2,6 +2,8 @@
 import type { CalendarStats, DayCount, DaySession } from "./calendar";
 import { shiftMonth } from "./calendar";
 import { displayLabel, type TabInfo, tabMeta } from "./content";
+import { DIGEST_PERIOD_LABEL } from "./digest";
+import type { CalendarDeepDive } from "./homeContext";
 import { ICON_URL, icon } from "./icons";
 import { readPath, renderMenu } from "./menu";
 import { formatDayLabel } from "./page";
@@ -89,6 +91,7 @@ export function renderCalendarBody(args: {
   selected: string | null;
   sessions: DaySession[];
   appNames: string[];
+  deepDive?: CalendarDeepDive | null;
 }): string {
   const counts = new Map(args.days.map((entry) => [entry.day, entry.count]));
   const [year, monthNumber] = args.month.split("-").map(Number);
@@ -124,6 +127,7 @@ ${args.sessions.length ? args.sessions.map((session) => sessionCard(session, arg
       <div><dt>相談した日</dt><dd>${args.stats.totalDays} 日</dd></div>
       <div><dt>相談した回数</dt><dd>${args.stats.totalSessions} 回</dd></div>
     </dl>
+${renderDeepDive(args.deepDive ?? null)}
     <div class="cal-nav">
       <a class="icon-button" href="${escapeHtml(calendarPath(shiftMonth(args.month, -1)))}" aria-label="前の月">‹</a>
       <h2 class="cal-month">${year}年${monthNumber}月</h2>
@@ -138,4 +142,26 @@ ${renderMenu({ tabs, page: "calendar", day: args.today, today: args.today })}
 </body>
 </html>
 `;
+}
+
+/** 今週の深掘り(#86)。取り組んだかどうかは、その記事の演習の記録から出す。 */
+function renderDeepDive(deep: CalendarDeepDive | null): string {
+  if (!deep) {
+    return "";
+  }
+  const status = deep.practiced
+    ? `<span class="deep-status is-done">${icon("check", 14)}演習に取り組みました</span>`
+    : '<span class="deep-status">まだ取り組んでいません</span>';
+  return `    <section class="deep-card calendar-deep" aria-labelledby="deep-title">
+      <span class="deep-icon">${icon("target", 22)}</span>
+      <div class="deep-body">
+        <h2 id="deep-title" class="deep-heading">${DIGEST_PERIOD_LABEL}の深掘り</h2>
+        <a class="deep-title" href="${escapeHtml(deep.href)}">${escapeHtml(deep.title)}</a>
+        <p class="deep-reason">${escapeHtml(deep.label)} · ${escapeHtml(deep.reason)}</p>
+        <div class="deep-actions">
+          <a class="accent-solid-button" href="${escapeHtml(deep.practiceHref)}">${icon("pencil", 16)}演習に進む</a>
+          ${status}
+        </div>
+      </div>
+    </section>`;
 }

@@ -119,6 +119,8 @@ function startViewer() {
     return;
   }
   const initial = JSON.parse(stateNode.textContent);
+  // ホームの「演習に進む」(#86)は ?panel=practice で来る。演習パネルを開いた状態で始める
+  const requestedPanel = new URLSearchParams(window.location.search).get("panel");
 
   const runtime = {
     date: initial.date,
@@ -141,6 +143,8 @@ function startViewer() {
       readStoredFlag(STORAGE_KEYS.practiceOpen, false) &&
       !readStoredFlag(STORAGE_KEYS.studyOpen, false) &&
       !readStoredFlag(STORAGE_KEYS.chatOpen, false),
+    // 記事ごとの「一言でいうと」「なぜ大事か」と読む時間(#86)。app → article_id → 値
+    digestNotes: initial.digest_notes || {},
     chats: {},
     pendingChats: new Set(),
     pollTimerId: null,
@@ -155,6 +159,11 @@ function startViewer() {
     // 記事ごとの用語と問題(app:article_id → { terms, quiz })。状態は idle / loading / ready / error
     study: {},
   };
+  if (requestedPanel === "practice") {
+    runtime.studyOpen = false;
+    runtime.chatOpen = false;
+    runtime.practiceOpen = true;
+  }
   const narrow = window.matchMedia(NARROW_QUERY);
 
   const $ = (id) => document.getElementById(id);
@@ -456,6 +465,13 @@ function startViewer() {
     const position = document.createElement("span");
     position.textContent = `${index + 1} / ${articles.length}`;
     meta.append(chip, position);
+    const note = (runtime.digestNotes[runtime.currentApp] || {})[article.article_id];
+    if (note) {
+      const minutes = document.createElement("span");
+      minutes.className = "article-minutes";
+      minutes.textContent = `約 ${note.minutes} 分`;
+      meta.append(minutes);
+    }
 
     const actions = document.createElement("div");
     actions.className = "article-actions";
@@ -501,8 +517,35 @@ function startViewer() {
       hero.className = "article-hero";
       hero.append(thumbnail(article.image, "hero-image"));
     }
-    view.append(...[meta, actions, hero, body, pager].filter(Boolean));
+    view.append(...[meta, actions, hero, gistBox(note), body, pager].filter(Boolean));
     el.reader.replaceChildren(view);
+  }
+
+  /** 本文の上の「一言でいうと」「なぜ大事か」(#86)。page.ts の gistBoxHtml と同じ形。 */
+  function gistBox(note) {
+    if (!note || !note.gist) {
+      return null;
+    }
+    const box = document.createElement("aside");
+    box.className = "gist-box";
+    box.setAttribute("aria-label", "この記事の要点");
+    const gist = document.createElement("p");
+    gist.className = "gist-text";
+    const label = document.createElement("span");
+    label.className = "gist-label";
+    label.textContent = "一言でいうと";
+    gist.append(label, note.gist);
+    box.append(gist);
+    if (note.why) {
+      const why = document.createElement("p");
+      why.className = "gist-why";
+      const whyLabel = document.createElement("span");
+      whyLabel.className = "why-label";
+      whyLabel.textContent = "なぜ大事";
+      why.append(whyLabel, note.why);
+      box.append(why);
+    }
+    return box;
   }
 
   function studyEntry(article) {

@@ -45,7 +45,10 @@ import {
   saveSession,
   sessionToState,
 } from "./practice";
+import { readDigest } from "./digest";
 import { buildHomeData, HOME_SHELL, renderHomeBody } from "./home";
+import { digestNotesForPage, latestDeepDive, loadHomeContext } from "./homeContext";
+import { addPreference, listPreferences, parsePreferenceInput, removePreference } from "./preferences";
 import { INDEX_SHELL, renderIndexBody } from "./page";
 import { loadingMessage, renderShellHead, streamPage } from "./shell";
 import { renderArticle, renderMarkdownHtml } from "./render";
@@ -106,7 +109,7 @@ async function route(request: Request, env: NookEnv, deps: AppDeps): Promise<Res
     if (latest) {
       return latest;
     }
-    return renderHome(env, resolveDay(url.searchParams.get("date"), deps.now()), todayInJapan(deps.now()), url);
+    return renderHome(env, resolveDay(url.searchParams.get("date"), deps.now()), todayInJapan(deps.now()), url, deps);
   }
   if (method === "GET" && path === "/read") {
     const latest = await redirectToLatestDay(env, url, deps);
@@ -144,6 +147,12 @@ async function route(request: Request, env: NookEnv, deps: AppDeps): Promise<Res
     return renderHistory(env, todayInJapan(deps.now()), url);
   }
 
+  if (method === "GET" && path === "/api/digest") {
+    return digestState(env, url, deps);
+  }
+  if (method === "GET" && path === "/api/preferences") {
+    return Response.json({ preferences: await listPreferences(env.DB) }, { headers: { "cache-control": "no-store" } });
+  }
   const markdownMatch = /^\/api\/markdown\/([^/]+)$/.exec(path);
   if (method === "GET" && markdownMatch) {
     return readMarkdown(env, decodePathParam(markdownMatch[1]), url, deps);
@@ -189,6 +198,9 @@ async function route(request: Request, env: NookEnv, deps: AppDeps): Promise<Res
   const studyMatch = /^\/api\/study\/([^/]+)$/.exec(path);
   if (method === "POST" && studyMatch) {
     return study(env, decodePathParam(studyMatch[1]), request, deps);
+  }
+  if ((method === "POST" || method === "DELETE") && path === "/api/preferences") {
+    return updatePreferences(env, method, request, deps);
   }
   if (method === "POST" && path === "/api/settings") {
     return updateSettings(env, request, deps);
@@ -240,23 +252,51 @@ function renderIndex(env: NookEnv, day: string, requestedApp: string | null, tod
   return streamPage(
     head,
     async () => {
-      const [page, favorites] = await Promise.all([
+      const [page, favorites, digest] = await Promise.all([
         loadViewerPage(env.NOOK_BUCKET, viewerServiceNames(env), day),
         favoriteIdsForDay(env.DB, day),
+        readDigest(env.NOOK_BUCKET, day),
       ]);
-      return renderIndexBody(page, buildInitialRender(page, requestedApp), today, favorites);
+      return renderIndexBody(page, buildInitialRender(page, requestedApp), today, favorites, digestNotesForPage(page, digest));
     },
     `${url.pathname}${url.search}`,
   );
 }
 
-function renderHome(env: NookEnv, day: string, today: string, url: URL): Response {
+function renderHome(env: NookEnv, day: string, today: string, url: URL, deps: AppDeps): Response {
   const head = renderShellHead({ ...HOME_SHELL, version: assetVersion(env), loadingMessage: loadingMessage(day, today) });
   return streamPage(
     head,
-    async () => renderHomeBody(buildHomeData(await loadViewerPage(env.NOOK_BUCKET, viewerServiceNames(env), day), today)),
+    async () => {
+      const page = await loadViewerPage(env.NOOK_BUCKET, viewerServiceNames(env), day);
+      const context = await loadHomeContext({ env, page, now: deps.now(), fetchFn: deps.fetch, background: deps.background });
+      return renderHomeBody(buildHomeData(page, today, context));
+    },
     `${url.pathname}${url.search}`,
   );
+}
+
+/**
+ * ホームが「まとめを作っています」のあいだ、できたかどうかを確かめる(#86)。読むだけで、作り始めはしない
+ * (作るのはホームを開いたときと cron だけ。GET で Gemini を呼ばないため)。
+ */
+async function digestState(env: NookEnv, url: URL, deps: AppDeps): Promise<Response> {
+  const day = resolveDay(url.searchParams.get("date"), deps.now());
+  const digest = await readDigest(env.NOOK_BUCKET, day);
+  return Response.json(
+    { status: digest ? "ready" : env.GOOGLE_API_KEY ? "pending" : "unavailable" },
+    { headers: { "cache-control": "no-store" } },
+  );
+}
+
+async function updatePreferences(env: NookEnv, method: string, request: Request, deps: AppDeps): Promise<Response> {
+  const { kind, word } = parsePreferenceInput(await readJson(request));
+  if (method === "POST") {
+    await addPreference(env.DB, kind, word, deps.now());
+  } else {
+    await removePreference(env.DB, kind, word);
+  }
+  return Response.json({ preferences: await listPreferences(env.DB) });
 }
 
 function renderArchive(env: NookEnv, url: URL, deps: AppDeps): Response {
@@ -286,8 +326,14 @@ function renderCalendar(env: NookEnv, url: URL, deps: AppDeps): Response {
   return streamPage(
     head,
     async () => {
-      const days = await countByDay(env.DB);
-      const sessions = selected ? await sessionsOnDay(env.DB, env.NOOK_BUCKET, selected) : [];
+      const [days, sessions, deepDive] = await Promise.all([
+        countByDay(env.DB),
+        selected ? sessionsOnDay(env.DB, env.NOOK_BUCKET, selected) : Promise.resolve([]),
+        latestDeepDive(env, today).catch((error) => {
+          logEvent("warn", { event: "deep_dive_failed", error: String(error) });
+          return null;
+        }),
+      ]);
       return renderCalendarBody({
         month,
         today,
@@ -296,6 +342,7 @@ function renderCalendar(env: NookEnv, url: URL, deps: AppDeps): Response {
         selected,
         sessions,
         appNames: viewerServiceNames(env),
+        deepDive,
       });
     },
     `${url.pathname}${url.search}`,

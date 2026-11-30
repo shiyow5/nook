@@ -97,7 +97,7 @@ function startSettings() {
   };
   const defaults = state.defaults;
   if (!defaults || !Array.isArray(defaults.collectors)) {
-    document.querySelectorAll(".settings-card").forEach((card) => {
+    document.querySelectorAll(".settings-card:not(#preferences)").forEach((card) => {
       card.hidden = true;
     });
     el.empty.hidden = false;
