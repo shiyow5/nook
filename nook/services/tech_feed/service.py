@@ -3,13 +3,20 @@ import os
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 import feedparser
 import requests
 from bs4 import BeautifulSoup
 
+from nook.services.collect_window import (
+    max_articles_per_tab,
+    newest_first,
+    round_robin,
+    take_top,
+    window_start,
+)
 from nook.services.collector_storage import CollectorStorage
 from nook.services.concurrency import bounded_map
 from nook.services.config import load_service_toml
@@ -33,9 +40,9 @@ _MARKDOWN_FORMAT = """
 
 
 class Config:
+    # 1 フィードあたりの上限。タブ全体の上限は NOOK_MAX_ARTICLES_PER_TAB
     tech_feed_max_entries_per_day = 10
     summary_index_s3_key_format = "tech_feed/{date}.md"
-    threshold_days = 1
 
     @classmethod
     def load_feeds(cls) -> dict[str, str]:
@@ -71,24 +78,37 @@ class TechFeed:
             backend=build_storage_backend(os.environ),
         )
         self._tech_feed_urls = Config.load_feeds()
-        self._threshold = datetime.now() - timedelta(days=Config.threshold_days)
+        # 週 1 回の収集なので、既定では直近 7 日の記事を対象にする(#85)
+        self._threshold = window_start()
 
     def __call__(self) -> None:
-        # 記事の取得と要約を上限つきで並行に行い、並びはフィードの順のままにする(#84)
+        # 記事の取得と要約を上限つきで並行に行う(#84)
         feeds = list(self._tech_feed_urls.items())
         entries_per_feed = bounded_map(self._fetch_feed_entries, feeds)
-        candidates = [
-            (entry, feed_name)
-            for (feed_name, _), entries in zip(feeds, entries_per_feed, strict=True)
-            for entry in entries
+        candidates_per_feed = [
+            [
+                (feed_index, position, entry, feed_name)
+                for position, entry in enumerate(entries)
+            ]
+            for feed_index, ((feed_name, _), entries) in enumerate(
+                zip(feeds, entries_per_feed, strict=True)
+            )
         ]
-        results = bounded_map(self._process_entry, candidates)
-        self._store_summaries([markdown for markdown in results if markdown])
+        # フィードを順に回して新しい記事から 1 本ずつ選び、上限は要約の前に当てる(#85)
+        ranked = round_robin(candidates_per_feed)
+        selected = take_top(
+            ranked,
+            lambda candidate: self._process_entry((candidate[2], candidate[3])),
+            max_articles_per_tab(),
+        )
+        # 表示はフィードの順・各フィードの新しい順にまとめる
+        selected.sort(key=lambda pair: ranked[pair[0]][:2])
+        self._store_summaries([markdown for _, markdown in selected])
 
     def _fetch_feed_entries(self, feed: tuple[str, str]) -> list[dict[str, Any]]:
         _, feed_url = feed
         feed_parser: feedparser.FeedParserDict = feedparser.parse(feed_url)
-        entries = self._filter_entries(feed_parser)
+        entries = newest_first(self._filter_entries(feed_parser))
         return entries[: Config.tech_feed_max_entries_per_day]
 
     def _process_entry(self, candidate: tuple[dict[str, Any], str]) -> str | None:
