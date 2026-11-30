@@ -108,7 +108,7 @@ describe("favorites (#14)", () => {
   });
 
   it("links ブックマーク in the menu instead of showing 準備中", async () => {
-    const html = await (await handleRequest(request("/"), env, deps)).text();
+    const html = await (await handleRequest(request(`/?date=${DAY}`), env, deps)).text();
 
     expect(html).toContain('<a class="menu-item" href="/bookmarks">');
     expect(html).not.toContain("準備中");

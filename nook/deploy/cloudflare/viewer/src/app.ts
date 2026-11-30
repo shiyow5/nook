@@ -3,6 +3,7 @@ import {
   articleToState,
   buildInitialRender,
   ensureViewerService,
+  latestArticleDay,
   loadViewerPage,
   readMarkdownRecord,
   renderArticles,
@@ -101,9 +102,17 @@ async function route(request: Request, env: NookEnv, deps: AppDeps): Promise<Res
     if (url.searchParams.has("tab")) {
       return Response.redirect(new URL(`/read${url.search}`, url).toString(), 302);
     }
+    const latest = await redirectToLatestDay(env, url, deps);
+    if (latest) {
+      return latest;
+    }
     return renderHome(env, resolveDay(url.searchParams.get("date"), deps.now()), todayInJapan(deps.now()), url);
   }
   if (method === "GET" && path === "/read") {
+    const latest = await redirectToLatestDay(env, url, deps);
+    if (latest) {
+      return latest;
+    }
     return renderIndex(
       env,
       resolveDay(url.searchParams.get("date"), deps.now()),
@@ -189,6 +198,21 @@ async function route(request: Request, env: NookEnv, deps: AppDeps): Promise<Res
     return retry(env, decodePathParam(retryMatch[1]), deps);
   }
   throw new HttpError(404, "Not Found");
+}
+
+/** 日付の指定がなく、今日の記事がまだないときは、記事のある直近の日へ送る(#79)。 */
+async function redirectToLatestDay(env: NookEnv, url: URL, deps: AppDeps): Promise<Response | null> {
+  if (url.searchParams.has("date")) {
+    return null;
+  }
+  const today = todayInJapan(deps.now());
+  const latest = await latestArticleDay(env.NOOK_BUCKET, viewerServiceNames(env), today);
+  if (latest === today) {
+    return null;
+  }
+  const target = new URL(url);
+  target.searchParams.set("date", latest);
+  return Response.redirect(target.toString(), 302);
 }
 
 function decodePathParam(value: string): string {

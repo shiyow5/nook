@@ -4,8 +4,9 @@ name: collect
 
 on:
   schedule:
-    # 毎日 06:17 JST(GitHub の cron は UTC)。毎時 0 分は混雑で予定実行が落ちやすいので分をずらす(#31)
-    - cron: "17 21 * * *"
+    # 毎週月曜 06:17 JST(GitHub の cron は UTC なので日曜 21:17)。費用を抑えるため週 1 回にした(#79)。
+    # 毎時 0 分は混雑で予定実行が落ちやすいので分をずらす(#31)
+    - cron: "17 21 * * 0"
   workflow_dispatch:
     inputs:
       collectors:

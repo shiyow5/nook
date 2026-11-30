@@ -139,7 +139,7 @@ describe("reading history (#73)", () => {
   });
 
   it("links 履歴 in the menu instead of showing 準備中", async () => {
-    const html = await (await handleRequest(request("/"), env, deps)).text();
+    const html = await (await handleRequest(request(`/?date=${DAY}`), env, deps)).text();
     const history = await (await handleRequest(request("/history"), env, deps)).text();
 
     expect(html).toContain('<a class="menu-item" href="/history">');
