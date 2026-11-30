@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { type AppDeps, handleRequest } from "../src/app";
-import { type Digest, digestKey, parseNotes, parseOverview, readDigest } from "../src/digest";
+import { type Digest, digestKey, parseNotes, parseOverview, popularityOf, readDigest } from "../src/digest";
 import { runScheduledDigest } from "../src/homeContext";
 
 const DAY = "2026-11-30";
@@ -84,6 +84,7 @@ beforeEach(async () => {
   await env.DB.prepare("DELETE FROM reading_history").run();
   await env.DB.prepare("DELETE FROM reader_preferences").run();
   await env.DB.prepare("DELETE FROM ai_sessions").run();
+  await env.DB.prepare("DELETE FROM favorites").run();
 });
 
 describe("digest output parsers (#86)", () => {
@@ -374,5 +375,50 @@ describe("detail screen and calendar with a digest (#86)", () => {
     expect(html).toContain("今週の深掘り");
     expect(html).toContain("仕組みを手で確かめられる");
     expect(html).toContain("panel=practice");
+  });
+});
+
+describe("personalised picks (#86)", () => {
+  it("reads popularity from Score / Stars / Votes and the rank in ranked tabs only", () => {
+    expect(popularityOf("hacker_news", "<p><strong>Score</strong>: 688</p>", 1, 15)).toBe("HN のポイント 688、タブ内 1/15 位");
+    expect(popularityOf("github_trending", "<p><strong>Stars</strong>: 28722</p>", 3, 15)).toBe("GitHub のスター 28722、タブ内 3/15 位");
+    expect(popularityOf("paper_summarizer", "<p>要約</p>", 2, 10)).toBe("タブ内 2/10 位");
+    expect(popularityOf("tech_news", "<p>要約</p>", 1, 5)).toBeNull();
+  });
+
+  it("gives the overview the reader's interests, reading history, bookmarks and popularity, and leaves muted articles out", async () => {
+    await env.NOOK_BUCKET.put(
+      `hacker_news/${DAY}.md`,
+      "# Show HN: a tiny database\n\n**Score**: 688\n\n[View Link](https://hn.example/a)\n\n小さなデータベースの話。",
+    );
+    const now = "2026-11-29T03:00:00Z";
+    await env.DB.prepare("INSERT INTO reader_preferences (kind, word, word_key, created_at) VALUES ('interest', 'Rust', 'rust', ?), ('mute', '二本目', '二本目', ?)")
+      .bind(now, now)
+      .run();
+    await env.DB.prepare(
+      "INSERT INTO reading_history (app, day, article_id, title, first_viewed_at, last_viewed_at) VALUES ('hacker_news', '2026-11-23', 'x', '先週読んだ HN の記事', ?, ?), ('hacker_news', '2026-11-23', 'y', 'もう 1 本', ?, ?)",
+    )
+      .bind(now, now, now, now)
+      .run();
+    await env.DB.prepare(
+      "INSERT INTO favorites (app, day, article_id, title, markdown, created_at) VALUES ('jp_tech_news', '2026-11-23', 'z', '保存した Rust の記事', '# x', ?)",
+    )
+      .bind(now)
+      .run();
+
+    const fake = await buildDigest();
+    const prompt = fake
+      .geminiCalls()
+      .map((call) => JSON.parse(call.body).contents[0].parts[0].text as string)
+      .find((text) => text.includes("[記事一覧]")) as string;
+
+    expect(prompt).toContain("- 興味のある語: Rust");
+    expect(prompt).toContain("- 最近よく開くタブ: HN 2 本");
+    expect(prompt).toContain("  - 先週読んだ HN の記事");
+    expect(prompt).toContain("  - 保存した Rust の記事");
+    expect(prompt).toContain("(HN、人気: HN のポイント 688、タブ内 1/1 位) Show HN: a tiny database");
+    expect(prompt).toContain("Papers・arXiv など、論文のタブも含みます");
+    expect(prompt).toContain("国内の一本目");
+    expect(prompt).not.toContain("国内の二本目");
   });
 });

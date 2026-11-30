@@ -3,6 +3,7 @@
 import { displayLabel, latestArticleDay, loadViewerPage, type ViewerPage, viewerServiceNames } from "./content";
 import {
   type Digest,
+  type ReaderContext,
   digestStatus,
   ensureDigest,
   isDigestStale,
@@ -18,6 +19,38 @@ import { countPracticeSessions } from "./practice";
 import { listPreferences } from "./preferences";
 
 type Background = ((promise: Promise<unknown>) => void) | undefined;
+
+/** 読み手の手がかりに使う期間と本数。 */
+const READER_LOOKBACK_DAYS = 60;
+const READER_RECENT_TITLES = 20;
+const READER_BOOKMARK_TITLES = 10;
+
+/** 今週の 5 本を読み手に寄せるための手がかり(#86)。D1 の設定・履歴・ブックマークから作る。 */
+export async function loadReaderContext(db: D1Database, now: Date): Promise<ReaderContext> {
+  const since = new Date(now.getTime() - READER_LOOKBACK_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const [preferences, counts, recent, bookmarks] = await Promise.all([
+    listPreferences(db),
+    db
+      .prepare("SELECT app, COUNT(*) AS n FROM reading_history WHERE last_viewed_at >= ? GROUP BY app ORDER BY n DESC")
+      .bind(since)
+      .all<{ app: string; n: number }>(),
+    db
+      .prepare("SELECT title FROM reading_history WHERE last_viewed_at >= ? ORDER BY last_viewed_at DESC LIMIT ?")
+      .bind(since, READER_RECENT_TITLES)
+      .all<{ title: string }>(),
+    db
+      .prepare("SELECT title FROM favorites ORDER BY created_at DESC LIMIT ?")
+      .bind(READER_BOOKMARK_TITLES)
+      .all<{ title: string }>(),
+  ]);
+  return {
+    interests: preferences.interest,
+    mutes: preferences.mute,
+    tabCounts: counts.results.map((row) => ({ label: displayLabel(row.app), count: row.n })),
+    recentTitles: recent.results.map((row) => row.title),
+    bookmarkTitles: bookmarks.results.map((row) => row.title),
+  };
+}
 
 function llmArgs(env: NookEnv, fetchFn: FetchFn) {
   return env.GOOGLE_API_KEY ? { apiKey: env.GOOGLE_API_KEY, llmModel: env.LLM_MODEL, fetchFn } : null;
@@ -49,6 +82,7 @@ export function scheduleDigest(args: {
       page: args.page,
       now: args.now,
       llm,
+      loadReader: () => loadReaderContext(args.env.DB, args.now),
       onWarning: (fields) => logEvent("warn", fields),
     }).catch((error) => logEvent("warn", { event: "digest_failed", day: args.page.date, error: String(error) })),
   );
@@ -145,5 +179,12 @@ export async function runScheduledDigest(env: NookEnv, today: string, now: Date,
   const appNames = viewerServiceNames(env);
   const day = await latestArticleDay(env.NOOK_BUCKET, appNames, today);
   const page = await loadViewerPage(env.NOOK_BUCKET, appNames, day);
-  await ensureDigest({ bucket: env.NOOK_BUCKET, page, now, llm, onWarning: (fields) => logEvent("warn", fields) });
+  await ensureDigest({
+    bucket: env.NOOK_BUCKET,
+    page,
+    now,
+    llm,
+    loadReader: () => loadReaderContext(env.DB, now),
+    onWarning: (fields) => logEvent("warn", fields),
+  });
 }

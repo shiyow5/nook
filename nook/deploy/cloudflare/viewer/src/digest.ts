@@ -5,6 +5,7 @@ import { UpstreamError } from "./chat";
 import { displayLabel, type ViewerPage } from "./content";
 import type { FetchFn } from "./env";
 import { leadText } from "./home";
+import { matchesWord } from "./preferences";
 import { generateJson } from "./study";
 
 /** まとめの呼び名。収集を毎日に戻したら「今日」にする(収集を毎日に戻す Issue を参照)。 */
@@ -39,6 +40,32 @@ export type Digest = {
 
 export type DigestStatus = "ready" | "pending" | "unavailable";
 
+/**
+ * 今週の 5 本を読み手に寄せるための材料(#86)。設定画面の興味のある語・隠す話題と、
+ * 最近開いた記事・ブックマークした記事。まとめを作った時点のものを使う(後から変えても作り直さない)。
+ */
+export type ReaderContext = {
+  interests: string[];
+  mutes: string[];
+  /** 最近開いた記事のタブごとの本数(多い順)。 */
+  tabCounts: { label: string; count: number }[];
+  recentTitles: string[];
+  bookmarkTitles: string[];
+};
+
+export const EMPTY_READER: ReaderContext = { interests: [], mutes: [], tabCounts: [], recentTitles: [], bookmarkTitles: [] };
+
+/** 人気の順に並んでいるタブ(collector がスコアや票の順で書き出す、#85)。タブ内の順位を人気の目安として渡す。 */
+const RANKED_TABS: ReadonlySet<string> = new Set([
+  "hacker_news",
+  "github_trending",
+  "paper_summarizer",
+  "product_hunt",
+  "reddit_explorer",
+]);
+const POPULARITY_PATTERN = /<strong>(Score|Stars|Votes)<\/strong>\s*:\s*([\d,]+)/i;
+const POPULARITY_LABELS: Record<string, string> = { score: "HN のポイント", stars: "GitHub のスター", votes: "票" };
+
 export function articleKey(appName: string, articleId: string): string {
   return `${appName}:${articleId}`;
 }
@@ -62,16 +89,38 @@ export function readingMinutes(html: string): number {
   return Math.max(1, Math.round(chars / CHARS_PER_MINUTE));
 }
 
-type DigestItem = { key: string; appName: string; label: string; title: string; html: string };
+type DigestItem = {
+  key: string;
+  appName: string;
+  label: string;
+  title: string;
+  html: string;
+  /** 人気の目安(「HN のポイント 688、タブ内 1/15 位」など)。数字の無いタブは null。 */
+  popularity: string | null;
+};
+
+/** 記事の人気の目安を、本文の Score / Stars / Votes とタブ内の順位から作る。 */
+export function popularityOf(appName: string, html: string, rank: number, total: number): string | null {
+  const parts: string[] = [];
+  const match = POPULARITY_PATTERN.exec(html);
+  if (match) {
+    parts.push(`${POPULARITY_LABELS[match[1].toLowerCase()]} ${match[2]}`);
+  }
+  if (RANKED_TABS.has(appName)) {
+    parts.push(`タブ内 ${rank}/${total} 位`);
+  }
+  return parts.length ? parts.join("、") : null;
+}
 
 function digestItems(page: ViewerPage): DigestItem[] {
   return page.appNames.flatMap((appName) =>
-    (page.articles[appName] ?? []).map((article) => ({
+    (page.articles[appName] ?? []).map((article, index, all) => ({
       key: articleKey(appName, article.articleId),
       appName,
       label: displayLabel(appName),
       title: article.title,
       html: article.html,
+      popularity: popularityOf(appName, article.html, index + 1, all.length),
     })),
   );
 }
@@ -143,17 +192,38 @@ const NOTES_SCHEMA = {
   required: ["articles"],
 };
 
-export function buildOverviewPrompt(items: { id: string; label: string; title: string; lead: string }[]): string {
-  return `あなたはソフトウェアエンジニア向けの技術ニュースの編集者です。次の記事一覧から、日本語で次の 3 つを選んでください。
+export type OverviewItem = { id: string; label: string; title: string; lead: string; popularity: string | null };
 
-- picks: ${DIGEST_PERIOD_LABEL}読むべき記事を、読むべき順に ${PICK_CANDIDATES} 本。影響の大きさ、新しさ、実務への役立ち方で選び、同じ話題から 2 本選ばないでください。丸かっこの中の分類(国内・News・Hacker News・GitHub など)はなるべく散らしてください。reason は「なぜ読むべきか」を 40 字以内で
-- deep_dive: 演習やケーススタディで深く学ぶのに向いた記事を 1 本。仕組みや設計の判断が書かれていて、自分で手を動かして確かめられるものを選んでください。reason は 60 字以内
+function readerSection(reader: ReaderContext): string {
+  const lines = [
+    reader.interests.length ? `- 興味のある語: ${reader.interests.join("、")}` : "",
+    reader.tabCounts.length
+      ? `- 最近よく開くタブ: ${reader.tabCounts.map((tab) => `${tab.label} ${tab.count} 本`).join("、")}`
+      : "",
+    reader.bookmarkTitles.length ? `- ブックマークした記事:\n${reader.bookmarkTitles.map((title) => `  - ${title}`).join("\n")}` : "",
+    reader.recentTitles.length ? `- 最近開いた記事:\n${reader.recentTitles.map((title) => `  - ${title}`).join("\n")}` : "",
+  ].filter(Boolean);
+  return lines.length ? lines.join("\n") : "- まだ手がかりはありません";
+}
+
+export function buildOverviewPrompt(items: OverviewItem[], reader: ReaderContext = EMPTY_READER): string {
+  return `あなたはソフトウェアエンジニア向けの技術ニュースの編集者で、1 人の読者のために${DIGEST_PERIOD_LABEL}の記事を選びます。次の記事一覧から、日本語で次の 3 つを選んでください。
+
+- picks: ${DIGEST_PERIOD_LABEL}読むべき記事を、読むべき順に ${PICK_CANDIDATES} 本。次の 3 つを合わせて判断してください
+  1. 記事そのものの重要さ: 影響の大きさ、新しさ、実務への役立ち方
+  2. 人気: 角かっこの後ろの「人気」(HN のポイント、GitHub のスター、票、タブ内の順位)。多くの人が注目した記事を重く見ます。人気の数字はタブによって桁が違うので、同じタブの中での高さで比べてください
+  3. 読者に合うか: 下の「読者の手がかり」の興味のある語や、最近開いた・ブックマークした記事に近い話題を優先します。ただし上位 ${DIGEST_PICKS} 本のうち少なくとも 2 本は、読者の興味の外でも今週知っておくべき重要な記事にして、視野が狭くならないようにしてください
+  同じ話題から 2 本選ばないでください。丸かっこの中の分類(国内・News・HN・GitHub・Papers・arXiv など、論文のタブも含みます)はなるべく散らしてください。reason は「なぜ読むべきか」を 40 字以内で書いてください。読者の興味に合わせて選んだ記事はそのことが分かるように書きますが、興味のある語を挙げるのは、記事が実際にその語の話題を扱っているときだけにしてください
+- deep_dive: 演習やケーススタディで深く学ぶのに向いた記事を 1 本。仕組みや設計の判断が書かれていて、自分で手を動かして確かめられるものを選び、読者の興味に近いものを優先してください。reason は 60 字以内
 - stories: 別々の記事が同じ発表・出来事・話題を扱っているまとまりを、多いものから最大 ${MAX_STORIES} 個。ids には 2 本以上の記事を入れ、title は話題を 25 字以内、summary はまとめて何が起きたかを 80 字以内で書いてください。該当がなければ空の配列にしてください
 
 id は一覧の角かっこの中の値をそのまま使ってください。
 
+[読者の手がかり]
+${readerSection(reader)}
+
 [記事一覧]
-${items.map((item) => `[${item.id}] (${item.label}) ${item.title} — ${item.lead}`).join("\n")}`;
+${items.map((item) => `[${item.id}] (${item.label}${item.popularity ? `、人気: ${item.popularity}` : ""}) ${item.title} — ${item.lead}`).join("\n")}`;
 }
 
 export function buildNotesPrompt(label: string, items: { id: string; title: string; lead: string }[]): string {
@@ -272,19 +342,25 @@ export async function generateDigest(args: {
   previous: Digest | null;
   now: Date;
   llm: DigestLlm;
+  reader?: ReaderContext;
   onWarning?: (fields: Record<string, unknown>) => void;
 }): Promise<Digest> {
   const items = digestItems(args.page);
   const ids = new Map(items.map((item, index) => [`a${index + 1}`, item.key]));
   const idOf = new Map([...ids].map(([id, key]) => [key, id]));
+  const reader = args.reader ?? EMPTY_READER;
+  // 隠す話題に当たる記事は、5 本と深掘りの候補に入れない
+  const candidates = items.filter((item) => !reader.mutes.some((word) => matchesWord({ title: item.title }, word)));
   const overview = generateJson({
     prompt: buildOverviewPrompt(
-      items.map((item) => ({
+      candidates.map((item) => ({
         id: idOf.get(item.key) ?? "",
         label: item.label,
         title: item.title,
         lead: leadText(item.html, OVERVIEW_LEAD_CHARS),
+        popularity: item.popularity,
       })),
+      reader,
     ),
     schema: OVERVIEW_SCHEMA,
     ...args.llm,
@@ -337,6 +413,8 @@ export async function ensureDigest(args: {
   page: ViewerPage;
   now: Date;
   llm: DigestLlm;
+  /** 読み手の手がかり。まとめを作るときだけ要るので、作る直前に読む関数で受け取る。 */
+  loadReader?: () => Promise<ReaderContext>;
   onWarning?: (fields: Record<string, unknown>) => void;
 }): Promise<Digest | null> {
   const day = args.page.date;
@@ -353,7 +431,8 @@ export async function ensureDigest(args: {
   }
   await args.bucket.put(lockKey(day), args.now.toISOString());
   try {
-    const digest = await generateDigest({ ...args, previous });
+    const reader = args.loadReader ? await args.loadReader() : EMPTY_READER;
+    const digest = await generateDigest({ ...args, previous, reader });
     await args.bucket.put(digestKey(day), JSON.stringify(digest), {
       httpMetadata: { contentType: "application/json; charset=utf-8" },
     });
