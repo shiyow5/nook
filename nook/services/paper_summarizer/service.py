@@ -126,7 +126,11 @@ class PaperSummarizer:
             )
 
         # 要約できなかった論文は処理済みに入れず、次回また試す(#78)
-        done = [(arxiv_id, md) for arxiv_id, md in zip(new_arxiv_ids, results) if md]
+        done = [
+            (arxiv_id, md)
+            for arxiv_id, md in zip(new_arxiv_ids, results, strict=True)
+            if md
+        ]
         self._save_arxiv_ids([arxiv_id for arxiv_id, _ in done])
         self._store_summaries([md for _, md in done])
 
