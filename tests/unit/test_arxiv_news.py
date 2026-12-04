@@ -1,6 +1,6 @@
 import time
 import tomllib
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import feedparser
@@ -8,6 +8,7 @@ import pytest
 
 import nook.services.tech_news.service as tech_news_service
 from nook.services.catalog import get_service_definition
+from nook.services.collect_window import collect_window
 from nook.services.registry import resolve_collector_runner
 from nook.services.storage import FilesystemStorageBackend
 from nook.services.viewer.content import display_label, viewer_service_names
@@ -34,7 +35,10 @@ def _entry(link: str, announce_type: str, title: str = "KV cache compression") -
         "title": title,
         "summary": "We study long-context inference.",
         "arxiv_announce_type": announce_type,
-        "published_parsed": time.localtime(),
+        # 範囲(収集日の 6:00 まで、#109)の終わりの 1 時間前。RSS の日時は UTC
+        "published_parsed": time.gmtime(
+            (collect_window()[1] - timedelta(hours=1)).timestamp()
+        ),
     }
 
 
@@ -114,7 +118,9 @@ def test_tech_news_starts_without_processed_urls(
 def test_old_entries_are_still_dropped_by_threshold(collector) -> None:
     stale = _entry("https://arxiv.org/abs/2611.00005", "new")
     # 収集の期間(既定 7 日、#85)より古い記事は落とす
-    stale["published_parsed"] = (datetime.now() - timedelta(days=8)).timetuple()
+    stale["published_parsed"] = time.gmtime(
+        (collect_window()[1] - timedelta(days=8)).timestamp()
+    )
 
     kept = collector._filter_entries(
         feedparser.FeedParserDict(entries=[stale]), ["KV cache"]

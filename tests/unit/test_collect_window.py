@@ -52,15 +52,60 @@ def test_window_and_cap_reject_bad_values(raw: str) -> None:
         collect_window.max_articles_per_tab(env={"NOOK_MAX_ARTICLES_PER_TAB": raw})
 
 
-def test_window_start_goes_back_by_the_window() -> None:
-    now = datetime(2026, 11, 30, 6, 17)
+def test_collect_window_ends_at_six_on_the_collect_day() -> None:
+    # 範囲は収集日の 6:00 まで。実行した時刻(GitHub の遅れ)によらない(#109)
+    today = date(2026, 11, 30)
 
-    assert collect_window.window_start(
-        now, {"NOOK_COLLECT_WINDOW_DAYS": "7"}
-    ) == datetime(2026, 11, 23, 6, 17)
-    assert collect_window.window_start(
-        now, {"NOOK_COLLECT_WINDOW_DAYS": "1"}
-    ) == datetime(2026, 11, 29, 6, 17)
+    assert collect_window.collect_window(
+        {"NOOK_COLLECT_WINDOW_DAYS": "7"}, today=today
+    ) == (datetime(2026, 11, 23, 6, 0), datetime(2026, 11, 30, 6, 0))
+    assert collect_window.collect_window(
+        {"NOOK_COLLECT_WINDOW_DAYS": "1"}, today=today
+    ) == (datetime(2026, 11, 29, 6, 0), datetime(2026, 11, 30, 6, 0))
+
+
+def test_collect_window_is_the_same_when_rerun_later() -> None:
+    # 収集日を指定して作り直しても、最初の収集と同じ範囲になる(#96、#109)
+    env = {"NOOK_COLLECT_WINDOW_DAYS": "1", "NOOK_COLLECT_DATE": "2026-12-04"}
+
+    assert collect_window.collect_window(
+        env, today=date(2026, 12, 4)
+    ) == collect_window.collect_window(env, today=date(2026, 12, 6))
+
+
+def test_consecutive_days_neither_overlap_nor_leave_gaps() -> None:
+    env = {"NOOK_COLLECT_WINDOW_DAYS": "1"}
+    _, first_end = collect_window.collect_window(env, today=date(2026, 12, 4))
+    second_start, _ = collect_window.collect_window(env, today=date(2026, 12, 5))
+
+    assert first_end == second_start
+
+
+@pytest.mark.parametrize(
+    ("published", "inside"),
+    [
+        (datetime(2026, 12, 3, 6, 0), False),
+        (datetime(2026, 12, 3, 6, 1), True),
+        (datetime(2026, 12, 4, 6, 0), True),
+        (datetime(2026, 12, 4, 6, 1), False),
+    ],
+)
+def test_in_window_excludes_the_start_and_includes_the_end(
+    published: datetime, inside: bool
+) -> None:
+    window = (datetime(2026, 12, 3, 6, 0), datetime(2026, 12, 4, 6, 0))
+
+    assert collect_window.in_window(published, window) is inside
+
+
+def test_rss_struct_time_is_read_as_utc() -> None:
+    # feedparser の *_parsed は UTC。12/3 21:00 UTC は日本時間の 12/4 6:00
+    parsed = time.strptime("2026-12-03 21:00", "%Y-%m-%d %H:%M")
+
+    assert collect_window.utc_struct_to_local(parsed) == datetime(2026, 12, 4, 6, 0)
+    assert collect_window.entry_timestamp({"published_parsed": parsed}) == (
+        datetime(2026, 12, 4, 6, 0).timestamp()
+    )
 
 
 def test_collect_yml_sets_the_window_and_cap_explicitly() -> None:
@@ -155,12 +200,13 @@ def tech_news(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 
 def _dated_entry(link: str, days_ago: float, title: str | None = None) -> dict:
-    published = datetime.now() - timedelta(days=days_ago)
+    # 範囲の終わり(収集日の 6:00、#109)から数えて days_ago 日前。RSS の日時は UTC
+    published = collect_window.collect_window()[1] - timedelta(days=days_ago)
     return {
         "link": link,
         "title": title or link,
         "summary": "body",
-        "published_parsed": published.timetuple(),
+        "published_parsed": time.gmtime(published.timestamp()),
     }
 
 
@@ -373,9 +419,10 @@ def test_hacker_news_searches_the_window_and_ranks_by_points(
 
     assert ids == [2, 3, 1]
     assert requested["url"] == "https://hn.algolia.com/api/v1/search"
-    since = int(requested["params"]["numericFilters"].split(",")[0].split(">")[1])
-    expected = (datetime.now() - timedelta(days=7)).timestamp()
-    assert abs(since - expected) < 60
+    filters = requested["params"]["numericFilters"].split(",")
+    start, end = collect_window.collect_window()
+    assert filters[0] == f"created_at_i>{int(start.timestamp())}"
+    assert filters[1] == f"created_at_i<={int(end.timestamp())}"
     assert "points>=20" in requested["params"]["numericFilters"]
     assert requested["params"]["tags"] == "story"
 
@@ -709,17 +756,6 @@ def test_collect_date_rejects_future_old_or_malformed_days(raw: str) -> None:
 
     with pytest.raises(ValueError):
         collect_date({"NOOK_COLLECT_DATE": raw}, today=date(2026, 12, 1))
-
-
-def test_window_start_counts_back_from_the_collect_date(monkeypatch) -> None:
-    from datetime import datetime
-
-    from nook.services.collect_window import window_start
-
-    monkeypatch.setenv("NOOK_COLLECT_DATE", "2026-11-30")
-    start = window_start(now=datetime(2026, 12, 1, 9, 30))
-
-    assert start == datetime(2026, 11, 23, 9, 30)
 
 
 def test_collector_storage_writes_markdown_under_the_collect_date(monkeypatch) -> None:

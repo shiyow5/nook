@@ -1,10 +1,8 @@
 import inspect
 import os
 import re
-import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -14,11 +12,14 @@ from bs4 import BeautifulSoup
 from pydantic import BaseModel
 
 from nook.services.collect_window import (
+    collect_window,
+    in_window,
     max_articles_per_tab,
     newest_first,
     round_robin,
     take_top,
-    window_start,
+    to_local,
+    utc_struct_to_local,
 )
 from nook.services.collector_settings import RssSettings, load_settings
 from nook.services.collector_storage import CollectorStorage
@@ -103,7 +104,7 @@ class TechNews:
             backend=build_storage_backend(os.environ),
         )
         # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日)の記事を対象にする(#85)
-        self._threshold = window_start()
+        self._window = collect_window()
         rss_settings = self._rss_settings()
         if rss_settings is None:
             self._feeds = Config.load_feeds(self.SERVICE_NAME)
@@ -230,13 +231,13 @@ class TechNews:
                 print(f"Skipping entry due to missing date: {entry.get('link', 'N/A')}")
                 continue
             try:
-                published_dt = datetime.fromtimestamp(time.mktime(date_))
+                published_dt = utc_struct_to_local(date_)
             except Exception:
                 print(f"Error converting date for entry: {entry.get('link', 'N/A')}")
                 traceback.print_exc()
                 continue
 
-            if published_dt <= self._threshold:
+            if not in_window(published_dt, self._window):
                 continue
 
             if keywords_pattern:
@@ -287,9 +288,7 @@ class TechNews:
                     try:
                         published_dt = parsedate_to_datetime(pubDate_elem.text)
                         # 閾値チェック
-                        if published_dt.replace(tzinfo=None) <= self._threshold.replace(
-                            tzinfo=None
-                        ):
+                        if not in_window(to_local(published_dt), self._window):
                             continue
                     except Exception as e:
                         print(f"Date parse error: {e}")

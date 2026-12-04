@@ -2,12 +2,12 @@ import asyncio
 import os
 import traceback
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC
 
 from gql import Client, gql
 from gql.transport.aiohttp import AIOHTTPTransport
 
-from nook.services.collect_window import collect_window_days, max_articles_per_tab
+from nook.services.collect_window import collect_window, max_articles_per_tab
 from nook.services.collector_storage import CollectorStorage
 from nook.services.concurrency import bounded_map
 from nook.services.llm_client import create_client
@@ -204,14 +204,10 @@ class ProductHuntRetriever:
             }}
         """
         query = gql(query_string)
-        now_utc = datetime.utcnow()
-        # 収集の期間の始まりから昨日の終わり(UTC)まで
-        today_start_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-        # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日、UTC の日単位)の投稿を対象にする(#85)
-        window_start_utc = today_start_utc - timedelta(days=collect_window_days())
-        window_end_utc = today_start_utc - timedelta(
-            microseconds=1
-        )  # End of previous day
+        # 収集の範囲(収集日の 6:00 まで、#109)を UTC にして渡す
+        window_start_local, window_end_local = collect_window()
+        window_start_utc = window_start_local.astimezone(UTC).replace(tzinfo=None)
+        window_end_utc = window_end_local.astimezone(UTC).replace(tzinfo=None)
 
         variables = {
             "postedAfter": window_start_utc.isoformat() + "Z",

@@ -1,9 +1,7 @@
 import inspect
 import os
-import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 import feedparser
@@ -11,11 +9,13 @@ import requests
 from bs4 import BeautifulSoup
 
 from nook.services.collect_window import (
+    collect_window,
+    in_window,
     max_articles_per_tab,
     newest_first,
     round_robin,
     take_top,
-    window_start,
+    utc_struct_to_local,
 )
 from nook.services.collector_storage import CollectorStorage
 from nook.services.concurrency import bounded_map
@@ -79,7 +79,7 @@ class TechFeed:
         )
         self._tech_feed_urls = Config.load_feeds()
         # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日)の記事を対象にする(#85)
-        self._threshold = window_start()
+        self._window = collect_window()
 
     def __call__(self) -> None:
         # 記事の取得と要約を上限つきで並行に行う(#84)
@@ -134,14 +134,14 @@ class TechFeed:
                 print(entry)
                 continue
             try:
-                published_dt = datetime.fromtimestamp(time.mktime(date_))
+                published_dt = utc_struct_to_local(date_)
             except Exception as e:
                 print(f"Error converting date: {e}")
                 traceback.print_exc()
                 print(f"entry: {entry.link}")
                 print(entry)
                 continue
-            if published_dt > self._threshold:
+            if in_window(published_dt, self._window):
                 filtered_entries.append(entry)
         return filtered_entries
 
