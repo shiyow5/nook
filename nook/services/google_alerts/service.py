@@ -3,7 +3,6 @@ import os
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -12,10 +11,12 @@ import requests
 from bs4 import BeautifulSoup
 
 from nook.services.collect_window import (
+    collect_window,
+    in_window,
     max_articles_per_tab,
     round_robin,
     take_top,
-    window_start,
+    utc_struct_to_local,
 )
 from nook.services.collector_storage import CollectorStorage
 from nook.services.config import load_service_toml
@@ -64,7 +65,7 @@ class GoogleAlerts:  # Changed class name
         )
         self._alerts = Config.load_alerts()  # Changed variable name and loading method
         # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日)の記事を対象にする(#85)
-        self._threshold = window_start()
+        self._window = collect_window()
 
     def __call__(self) -> None:
         # 記事の取得と要約を上限つきで並行に行い、並びはアラートの順のままにする(#84)
@@ -176,7 +177,7 @@ class GoogleAlerts:  # Changed class name
             try:
                 # Ensure date_ is a time.struct_time
                 if isinstance(date_, time.struct_time):
-                    published_dt = datetime.fromtimestamp(time.mktime(date_))
+                    published_dt = utc_struct_to_local(date_)
                 else:
                     # Attempt to parse if it's a string (less common for parsed feeds)
                     # This part might need adjustment based on actual date string formats if encountered
@@ -192,7 +193,7 @@ class GoogleAlerts:  # Changed class name
                 traceback.print_exc()
                 continue
 
-            if published_dt > self._threshold:
+            if in_window(published_dt, self._window):
                 filtered_entries.append(entry)
             # else:
             #     print(f"Skipping old entry: {entry.get('title', 'N/A')} published on {published_dt}")

@@ -8,7 +8,7 @@ from typing import Any
 import requests
 from bs4 import BeautifulSoup
 
-from nook.services.collect_window import max_articles_per_tab, take_top, window_start
+from nook.services.collect_window import collect_window, max_articles_per_tab, take_top
 from nook.services.collector_storage import CollectorStorage
 from nook.services.llm_client import create_client
 from nook.services.storage import build_storage_backend
@@ -310,13 +310,17 @@ class HackerNewsRetriever:
         Firebase の topstories は「今」のトップしか返さないので、収集の期間の分を
         日時で絞れる検索 API を使う。スコアの高い順に並べ直して返す。
         """
-        since = int(window_start().timestamp())
+        start, end = collect_window()
+        since, until = int(start.timestamp()), int(end.timestamp())
         try:
             response = requests.get(
                 Config.hacker_news_search_url,
                 params={
                     "tags": "story",
-                    "numericFilters": f"created_at_i>{since},points>={Config.min_score}",
+                    "numericFilters": (
+                        f"created_at_i>{since},created_at_i<={until},"
+                        f"points>={Config.min_score}"
+                    ),
                     "hitsPerPage": Config.hacker_news_num_top_stories,
                 },
                 timeout=15,

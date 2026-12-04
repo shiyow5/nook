@@ -5,10 +5,12 @@
 値は環境変数で変えられ、GitHub Actions では `collect.yml` で明示している。
 """
 
+import calendar
 import os
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
+from datetime import time as clock
 from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
 
@@ -24,6 +26,8 @@ MAX_ARTICLES_ENV = "NOOK_MAX_ARTICLES_PER_TAB"
 DEFAULT_MAX_ARTICLES = 15
 # 手動の収集で、保存する日付(収集日)を指定する(#96)。予定実行では空
 COLLECT_DATE_ENV = "NOOK_COLLECT_DATE"
+# 収集の範囲の区切り(収集日のこの時刻まで、#109)。予定実行は 6:17 に始まる
+COLLECT_CUTOFF = clock(6, 0)
 # 収集日として指定できる過去の日数(R2 の記事や既読の記録と食い違わない範囲)
 MAX_COLLECT_DATE_AGE_DAYS = 14
 
@@ -88,18 +92,38 @@ def collect_date(
     return target
 
 
-def window_start(
-    now: datetime | None = None, env: Mapping[str, str | None] | None = None
-) -> datetime:
-    """この時刻より後に公開された記事を対象にする。収集日を指定したら、その日の同じ時刻から数える。"""
-    current = now or datetime.now()
-    target = collect_date(env, today=current.date())
-    anchor = (
-        datetime.combine(target, current.time())
-        if target != current.date()
-        else current
-    )
-    return anchor - timedelta(days=collect_window_days(env))
+def collect_window(
+    env: Mapping[str, str | None] | None = None, *, today: date | None = None
+) -> tuple[datetime, datetime]:
+    """収集の範囲(始まり, 終わり)。始まりより後、終わりまでに公開された記事を対象にする(#109)。
+
+    終わりは収集日の 6:00(runner は TZ=Asia/Tokyo)、始まりはその
+    `NOOK_COLLECT_WINDOW_DAYS` 日前。実行した時刻によらないので、GitHub の予定実行が
+    遅れても、収集日を指定して後から作り直しても同じ範囲になり、日と日の間に抜けも重なりもない。
+    """
+    end = datetime.combine(collect_date(env, today=today), COLLECT_CUTOFF)
+    return end - timedelta(days=collect_window_days(env)), end
+
+
+def in_window(published: datetime, window: tuple[datetime, datetime]) -> bool:
+    """`published`(ローカル時刻、タイムゾーンなし)が範囲に入るか。"""
+    start, end = window
+    return start < published <= end
+
+
+def utc_struct_to_local(parsed: time.struct_time) -> datetime:
+    """feedparser の `*_parsed`(UTC)をローカル時刻(タイムゾーンなし)にする。
+
+    `time.mktime` はローカル時刻として解釈するので使わない(日本時間では 9 時間ずれる、#109)。
+    """
+    return datetime.fromtimestamp(calendar.timegm(parsed))
+
+
+def to_local(published: datetime) -> datetime:
+    """タイムゾーン付きの日時をローカル時刻(タイムゾーンなし)にする。無ければそのまま。"""
+    if published.tzinfo is None:
+        return published
+    return published.astimezone().replace(tzinfo=None)
 
 
 def round_robin(groups: Sequence[Sequence[ItemT]]) -> list[ItemT]:
@@ -143,7 +167,7 @@ def entry_timestamp(entry: Mapping[str, Any]) -> float | None:
         parsed = entry.get(key)
         if parsed:
             try:
-                return time.mktime(parsed)
+                return float(calendar.timegm(parsed))
             except (OverflowError, TypeError, ValueError):
                 return None
     published = entry.get("published")
