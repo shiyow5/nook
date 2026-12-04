@@ -4,9 +4,10 @@ name: collect
 
 on:
   schedule:
-    # 毎週月曜 06:17 JST(GitHub の cron は UTC なので日曜 21:17)。費用を抑えるため週 1 回にした(#79)。
+    # 毎朝 06:17 JST(GitHub の cron は UTC なので前日 21:17)。一時は費用のため週 1 回にしていたが(#79)、
+    # タブごとの本数と 1 回の費用の上限で月 500 円程度に収め、毎日に戻した(#87)。
     # 毎時 0 分は混雑で予定実行が落ちやすいので分をずらす(#31)
-    - cron: "17 21 * * 0"
+    - cron: "17 21 * * *"
   workflow_dispatch:
     inputs:
       collectors:
@@ -14,7 +15,7 @@ on:
         required: false
         default: ""
       date:
-        description: "収集日(YYYY-MM-DD、#96)。失敗したタブを過去の週の分として作り直すときに指定する。空なら今日"
+        description: "収集日(YYYY-MM-DD、#96)。失敗したタブを過去の日の分として作り直すときに指定する。空なら今日"
         required: false
         default: ""
 
@@ -73,12 +74,28 @@ jobs:
           # 同時に呼ぶのは NOOK_LLM_CONCURRENCY 本まで。429 / 5xx は間隔を広げて再試行する
           NOOK_COLLECTOR_WORKERS: "4"
           NOOK_LLM_CONCURRENCY: "8"
-          # 収集は週 1 回なので、各タブは直近 NOOK_COLLECT_WINDOW_DAYS 日の記事から上位
-          # NOOK_MAX_ARTICLES_PER_TAB 本を選んで要約する(#85)。上限は要約の前に当てるので、
-          # Gemini の呼び出しは 1 タブあたりこの本数(+ 本文が取れず差し替えた分)を超えない。
-          # 毎日の収集に戻すときは 1 日にする(戻し方は #87)
-          NOOK_COLLECT_WINDOW_DAYS: "7"
-          NOOK_MAX_ARTICLES_PER_TAB: "15"
+          # 収集は毎朝。各タブは直近 NOOK_COLLECT_WINDOW_DAYS 日の記事から上位の記事を選んで
+          # 要約する(#85)。本数はタブごとに NOOK_MAX_ARTICLES_<タブ> で決め、無いタブは
+          # NOOK_MAX_ARTICLES_PER_TAB。上限は要約の前に当てるので、Gemini の呼び出しは
+          # 1 タブあたりこの本数(+ 本文が取れず差し替えた分)を超えない
+          NOOK_COLLECT_WINDOW_DAYS: "1"
+          NOOK_MAX_ARTICLES_PER_TAB: "3"
+          # 1 日あたりの本数(#87)。費用の見積もりは docs/CLOUDFLARE.md の「費用」。
+          # 合計 26 本で収集は 1 日 約 9.5 円、画面のまとめを足して月 約 350 円(チャットを含めて月 500 円以内)
+          NOOK_MAX_ARTICLES_JP_TECH_NEWS: "6"
+          NOOK_MAX_ARTICLES_TECH_NEWS: "5"
+          NOOK_MAX_ARTICLES_HACKER_NEWS: "5"
+          NOOK_MAX_ARTICLES_GITHUB_TRENDING: "3"
+          NOOK_MAX_ARTICLES_PAPER_SUMMARIZER: "3"
+          NOOK_MAX_ARTICLES_TECH_FEED: "2"
+          NOOK_MAX_ARTICLES_ARXIV_NEWS: "2"
+          # 1 回の収集で Gemini に使ってよい費用の上限(USD)。超えたらそれ以降の記事は要約しない(#87)。
+          # 見積もり(1 回 約 0.06 ドル)が外れても月 500 円を超えないための安全弁(0.08 ドル x 30 日 x 155 円 = 372 円)
+          NOOK_RUN_BUDGET_USD: "0.08"
+          # 費用の見込みの計算に使う単価(gemini-3.5-flash-lite の有料枠、USD / 100 万トークン、2026-12 時点)と為替
+          NOOK_LLM_PRICE_INPUT_PER_M: "0.30"
+          NOOK_LLM_PRICE_OUTPUT_PER_M: "2.50"
+          NOOK_JPY_PER_USD: "155"
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
           REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}

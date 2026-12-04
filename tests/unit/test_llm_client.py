@@ -584,3 +584,68 @@ def test_chat_with_search_skips_builtin_web_search_for_unsupported_provider(
     assert calls["tools"] == []
     assert calls["builtin_tools"] == []
     assert "search_tool_created" not in calls
+
+
+def _usage_agent(calls: list[str], usage: object):
+    class UsageAgent:
+        def __init__(self, model: str, **kwargs: object) -> None:
+            pass
+
+        def run_sync(self, prompt: str) -> SimpleNamespace:
+            calls.append(prompt)
+            return SimpleNamespace(output="summary", usage=lambda: usage)
+
+    return UsageAgent
+
+
+def test_generate_content_records_token_usage_per_collector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """要約 1 回ごとの入力と出力のトークン数を collector ごとに足す(#87)。"""
+    import nook.services.llm_client as llm_client
+    from nook.services import llm_budget
+
+    llm_budget.reset_ledger()
+    calls: list[str] = []
+    monkeypatch.setattr(
+        llm_client, "export_runtime_secrets_to_env", lambda **kwargs: None
+    )
+    monkeypatch.setattr(
+        llm_client,
+        "Agent",
+        _usage_agent(calls, SimpleNamespace(input_tokens=4000, output_tokens=500)),
+    )
+    client = llm_client.create_client(env={"LLM_MODEL": "openai:gpt-5.2"})
+
+    with llm_budget.collector_scope("hacker_news"):
+        client.generate_content(contents="article")
+
+    summary = llm_budget.usage_summary({})
+    assert summary["collectors"]["hacker_news"]["input_tokens"] == 4000
+    assert summary["collectors"]["hacker_news"]["output_tokens"] == 500
+
+
+def test_generate_content_stops_without_calling_the_model_once_the_budget_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import nook.services.llm_client as llm_client
+    from nook.services import llm_budget
+
+    llm_budget.reset_ledger()
+    calls: list[str] = []
+    monkeypatch.setattr(
+        llm_client, "export_runtime_secrets_to_env", lambda **kwargs: None
+    )
+    monkeypatch.setattr(
+        llm_client,
+        "Agent",
+        _usage_agent(calls, SimpleNamespace(input_tokens=1_000_000, output_tokens=0)),
+    )
+    monkeypatch.setenv("NOOK_RUN_BUDGET_USD", "0.10")
+    client = llm_client.create_client(env={"LLM_MODEL": "openai:gpt-5.2"})
+
+    client.generate_content(contents="first")
+    with pytest.raises(llm_budget.LlmBudgetExceeded):
+        client.generate_content(contents="second")
+
+    assert calls == ["first"]

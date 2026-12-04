@@ -138,7 +138,7 @@ class ProductHuntRetriever:
         ]
         # 投票数の多い順に上位 N 本だけを要約する。上限は要約の前に当てる(#85)
         nodes.sort(key=lambda node: node.get("votesCount", 0), reverse=True)
-        nodes = nodes[: max_articles_per_tab()]
+        nodes = nodes[: max_articles_per_tab("product_hunt")]
         # 要約は上限つきで並行に行う(LLM の呼び出しは同期なので別スレッドで)。
         # 決まった秒数の待ちはやめ、429 は LLM クライアントの再試行で受け止める(#84)
         products: list[Product] = await asyncio.to_thread(
@@ -207,7 +207,7 @@ class ProductHuntRetriever:
         now_utc = datetime.utcnow()
         # 収集の期間の始まりから昨日の終わり(UTC)まで
         today_start_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-        # 週 1 回の収集なので、既定では直近 7 日(UTC の日単位)の投稿を対象にする(#85)
+        # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日、UTC の日単位)の投稿を対象にする(#85)
         window_start_utc = today_start_utc - timedelta(days=collect_window_days())
         window_end_utc = today_start_utc - timedelta(
             microseconds=1

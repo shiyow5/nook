@@ -63,7 +63,7 @@ class GoogleAlerts:  # Changed class name
             backend=build_storage_backend(os.environ),
         )
         self._alerts = Config.load_alerts()  # Changed variable name and loading method
-        # 週 1 回の収集なので、既定では直近 7 日の記事を対象にする(#85)
+        # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日)の記事を対象にする(#85)
         self._threshold = window_start()
 
     def __call__(self) -> None:
@@ -80,7 +80,7 @@ class GoogleAlerts:  # Changed class name
         selected = take_top(
             ranked,
             lambda candidate: self._process_candidate(candidate[2]),
-            max_articles_per_tab(),
+            max_articles_per_tab("google_alerts"),
         )
         # 表示はアラートの順・各アラートの新しい順にまとめる
         selected.sort(key=lambda pair: ranked[pair[0]][:2])

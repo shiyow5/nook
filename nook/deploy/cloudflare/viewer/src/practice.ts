@@ -305,7 +305,7 @@ ${args.answer}`,
   };
 }
 
-/** その記事で演習(添削かケーススタディ)に取り組んだ回数。今週の深掘り(#86)が済んだかどうかに使う。 */
+/** その記事で演習(添削かケーススタディ)に取り組んだ回数。深掘り(#86)が済んだかどうかに使う。 */
 export async function countPracticeSessions(db: D1Database, app: string, day: string, articleId: string): Promise<number> {
   const row = await db
     .prepare(

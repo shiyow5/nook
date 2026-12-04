@@ -71,7 +71,7 @@ export type HomeData = {
   /** その日の Markdown のうち、いちばん新しい保存時刻(日本時間の HH:MM)。なければ null。 */
   updatedAt: string | null;
   digestStatus: DigestStatus;
-  /** まとめがあれば AI が選んだ今週の 5 本、なければ従来の「まず読む 3 本」。 */
+  /** まとめがあれば AI が選んだ 5 本、なければ従来の「まず読む 3 本」。 */
   picks: HomePick[];
   picksFromDigest: boolean;
   deepDive: HomeDeepDive | null;
@@ -120,7 +120,7 @@ export type HomeContext = {
   digestStatus: DigestStatus;
   viewed: Set<string>;
   preferences: Preferences;
-  /** 今週の深掘りの記事で演習に取り組んだ回数。 */
+  /** 深掘りの記事で演習に取り組んだ回数。 */
   deepDivePractice: number;
 };
 
@@ -137,7 +137,7 @@ export function practicePath(href: string): string {
 }
 
 /**
- * ホームのデータを組み立てる。まとめ(#86)があれば今週の 5 本・深掘り・同じ話題を出す。
+ * ホームのデータを組み立てる。まとめ(#86)があれば 5 本・深掘り・話題のまとめを出す。
  * まとめが無いときの「まず読む」は国内・海外・論文から 1 本ずつ、各分類で記事のある最初のタブの先頭の記事を使う。
  */
 export function buildHomeData(page: ViewerPage, today: string, context: HomeContext = EMPTY_CONTEXT): HomeData {
@@ -481,7 +481,7 @@ function renderStories(stories: HomeStory[]): string {
     .map(
       (story) => `        <article class="story-card">
           <div class="story-head">${icon("layers", 18)}<h3>${escapeHtml(story.title)}</h3><span class="story-count">${story.items.length} 本</span></div>
-          <span class="story-kind is-${story.kind}">${story.kind === "event" ? "同じ出来事" : "今週の流れ"}</span>
+          <span class="story-kind is-${story.kind}">${story.kind === "event" ? "同じ出来事" : "最近の流れ"}</span>
           <p class="story-summary">${escapeHtml(story.summary)}</p>
           <ol class="story-list">
 ${story.items

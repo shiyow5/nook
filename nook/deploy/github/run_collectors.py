@@ -13,6 +13,7 @@ from nook.deploy.github.prefixed_output import log_label, prefixed_std_streams
 from nook.services.catalog import get_service_definition
 from nook.services.collect_window import collect_date
 from nook.services.collector_settings import SettingsMode, apply_collector_settings
+from nook.services.llm_budget import collector_scope, usage_summary
 from nook.services.registry import run_collector
 from nook.services.storage import StorageBackend, build_storage_backend
 
@@ -65,7 +66,7 @@ def run_collectors(
                 finished[dependency].wait()
         started = time.monotonic()
         try:
-            with log_label(name):
+            with log_label(name), collector_scope(name):
                 try:
                     resolved_runner(name)
                 finally:
@@ -159,12 +160,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     env = dict(os.environ)
     names = resolve_collector_names(parse_collector_names(args[0]), env)
     failed = run_collectors(names)
+    # Gemini の使用量と費用の見込み(#87)。ログに残し、通知にも 1 行添える
+    usage = usage_summary(env)
+    _log(event="llm_usage", **usage)
     sent = notify_collection(
         names=names,
         failed=failed,
         env=env,
         backend_factory=build_storage_backend,
         day=collect_date(),
+        usage=usage,
     )
     if sent and env.get("RUNNER_TEMP"):
         # ワークフローの失敗時の通知(collect.yml)が同じ内容を重ねて送らないための印

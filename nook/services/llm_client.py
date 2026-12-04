@@ -22,6 +22,7 @@ from tenacity import (
 )
 
 from nook.services.concurrency import llm_slot
+from nook.services.llm_budget import ensure_within_budget, record_usage
 from nook.services.llm_response_cache import LlmResponseCache, build_response_cache
 from nook.services.runtime_secrets import export_runtime_secrets_to_env
 
@@ -147,6 +148,8 @@ class LlmClient:
         cached = self._read_cached_response(cache_key)
         if isinstance(cached, str):
             return cached
+        # キャッシュに無いときだけ費用がかかる。1 回の収集の上限を使い切っていたら呼ばない(#87)
+        ensure_within_budget()
         try:
             output = self._run_agent(
                 contents=contents,
@@ -188,6 +191,8 @@ class LlmClient:
         cached = self._read_cached_response(cache_key)
         if cached is not None:
             return response_schema.model_validate(cached)
+        # キャッシュに無いときだけ費用がかかる。1 回の収集の上限を使い切っていたら呼ばない(#87)
+        ensure_within_budget()
         try:
             output = self._run_agent(
                 contents=contents,
@@ -379,6 +384,9 @@ class LlmClient:
                 use_search=use_search,
             )
             result = agent.run_sync(self._normalize_prompt(contents))
+            # 入力と出力のトークン数を collector ごとに記録する(#87)。費用の見込みと上限に使う
+            usage = getattr(result, "usage", None)
+            record_usage(usage() if callable(usage) else None)
             return result.output
         finally:
             self._close_prepared_model(prepared_model)

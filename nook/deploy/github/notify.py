@@ -9,6 +9,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 import requests
 
@@ -55,6 +56,7 @@ def build_message(
     failed: Sequence[str],
     viewer_url: str | None,
     run_url: str | None,
+    usage: Mapping[str, Any] | None = None,
 ) -> str:
     total = sum(tab.count for tab in tabs)
     lines = [f"**nook {day.month}/{day.day} の収集**  {total} 本"]
@@ -70,6 +72,10 @@ def build_message(
             # <URL> にしてリンクのプレビュー(埋め込み)を出さない
             link = f" <{tab.first_link}>" if tab.first_link else ""
             lines.append(f"- [{display_label(tab.name)}] {title}{link}")
+    cost = cost_line(usage)
+    if cost:
+        lines.append("")
+        lines.append(cost)
     if failed:
         lines.append("")
         lines.append(f"⚠️ 失敗: {', '.join(display_label(name) for name in failed)}")
@@ -84,6 +90,18 @@ def build_message(
         if len(content) <= _MAX_CONTENT_CHARS
         else content[: _MAX_CONTENT_CHARS - 1] + "…"
     )
+
+
+def cost_line(usage: Mapping[str, Any] | None) -> str | None:
+    """要約の費用の見込み(#87)。上限に達して要約しなかった記事があれば知らせる。"""
+    if not usage or not usage.get("calls"):
+        return None
+    line = f"要約 {usage['calls']} 回・費用の見込み 約 {usage['jpy']:.1f} 円"
+    if usage.get("budget_jpy") is not None:
+        line += f"(上限 {usage['budget_jpy']:.1f} 円)"
+    if usage.get("skipped_by_budget"):
+        line += "\n⚠️ 1 回の費用の上限に達したため、一部の記事を要約していません"
+    return line
 
 
 def should_notify(env: Mapping[str, str], failed: Sequence[str]) -> bool:
@@ -101,6 +119,7 @@ def notify_collection(
     backend_factory: Callable[[Mapping[str, str]], StorageBackend],
     day: date,
     post: PostFn = requests.post,
+    usage: Mapping[str, Any] | None = None,
 ) -> bool:
     """送ったら True。送らなかった・送れなかったら False(例外は出さない)。"""
     if not should_notify(env, failed):
@@ -122,6 +141,7 @@ def notify_collection(
             failed=failed,
             viewer_url=env.get("NOOK_VIEWER_URL", "").strip() or None,
             run_url=run_url,
+            usage=usage,
         )
         response = post(
             env["DISCORD_WEBHOOK_URL"].strip(),

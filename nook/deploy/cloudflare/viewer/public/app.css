@@ -767,7 +767,7 @@ body.is-leaving::before {
   .archive-list.is-cards { grid-template-columns: 1fr; }
 }
 
-/* ===== 週のまとめ(#86): 今週の 5 本・深掘り・同じ話題・一言要約・既読・興味なし ===== */
+/* ===== その日のまとめ(#86): 5 本・深掘り・同じ話題・一言要約・既読・興味なし ===== */
 .pick-card { position: relative; gap: 10px; transition: border-color 0.15s ease, opacity 0.15s ease; }
 .pick-card:hover { border-color: var(--accent); }
 .pick-link { display: flex; flex-direction: column; gap: 10px; color: var(--text); text-decoration: none; }

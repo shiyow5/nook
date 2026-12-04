@@ -78,7 +78,7 @@ class TechFeed:
             backend=build_storage_backend(os.environ),
         )
         self._tech_feed_urls = Config.load_feeds()
-        # 週 1 回の収集なので、既定では直近 7 日の記事を対象にする(#85)
+        # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日)の記事を対象にする(#85)
         self._threshold = window_start()
 
     def __call__(self) -> None:
@@ -99,7 +99,7 @@ class TechFeed:
         selected = take_top(
             ranked,
             lambda candidate: self._process_entry((candidate[2], candidate[3])),
-            max_articles_per_tab(),
+            max_articles_per_tab("tech_feed"),
         )
         # 表示はフィードの順・各フィードの新しい順にまとめる
         selected.sort(key=lambda pair: ranked[pair[0]][:2])
