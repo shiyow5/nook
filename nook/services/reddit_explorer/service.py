@@ -69,7 +69,7 @@ class RedditExplorer:
         # 期間内の上位の投稿を subreddit ごとに集め、スコアの高い順に上位 N 本だけを
         # 扱う。上限はコメントの取得と要約の前に当てる(#85)
         posts = self._sort_posts_by_upvotes(self._collect_posts())[
-            : max_articles_per_tab()
+            : max_articles_per_tab("reddit_explorer")
         ]
         # PRAW はスレッドセーフではないので、Reddit への問い合わせは順に行う。
         # 待ちは PRAW がレート制限に合わせて入れる(#84)
@@ -102,7 +102,7 @@ class RedditExplorer:
     def _retrieve_top_posts(
         self, subreddit: str, limit: int | None = None
     ) -> list[RedditPost]:
-        """収集の期間(既定 7 日)にスコアの高かった投稿を取る(#85)。"""
+        """収集の期間(既定 1 日)にスコアの高かった投稿を取る(#85)。"""
         if limit is None:
             limit = Config.reddit_top_posts_limit
 

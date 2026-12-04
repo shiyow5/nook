@@ -36,7 +36,7 @@ _MARKDOWN_FORMAT = """
 
 
 class Config:
-    # 週 1 回の収集なので週間ランキングを使う(#85)
+    # 収集の期間に合わせて daily / weekly のランキングを使う(#85、毎日の収集では daily)
     url_format = "https://github.com/trending/{language}?since={since}"
     summary_index_s3_key_format = "github_trending/{date}.md"
     readme_max_chars = 15000  # Added: Max characters for README content
@@ -79,7 +79,7 @@ class GithubTrending:
         repositories_per_language = bounded_map(
             self._repositories_for_language, self._languages
         )
-        # 週間ランキングの順位を、言語を順に回して 1 位、2 位…と並べ、上位 N 本だけを
+        # ランキングの順位を、言語を順に回して 1 位、2 位…と並べ、上位 N 本だけを
         # 要約する。複数の言語に出るリポジトリは 1 つにまとめる(#85)
         seen: set[str] = set()
         ranked: list[tuple[int, int, Repository]] = []
@@ -99,7 +99,7 @@ class GithubTrending:
         selected = take_top(
             ranked,
             lambda candidate: self._enrich_repository(candidate[2]),
-            max_articles_per_tab(),
+            max_articles_per_tab("github_trending"),
         )
         # 表示は言語の順・ランキングの順にまとめる
         selected.sort(key=lambda pair: ranked[pair[0]][:2])

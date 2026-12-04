@@ -25,7 +25,7 @@ const READER_LOOKBACK_DAYS = 60;
 const READER_RECENT_TITLES = 20;
 const READER_BOOKMARK_TITLES = 10;
 
-/** 今週の 5 本を読み手に寄せるための手がかり(#86)。D1 の設定・履歴・ブックマークから作る。 */
+/** 5 本を読み手に寄せるための手がかり(#86)。D1 の設定・履歴・ブックマークから作る。 */
 export async function loadReaderContext(db: D1Database, now: Date): Promise<ReaderContext> {
   const since = new Date(now.getTime() - READER_LOOKBACK_DAYS * 24 * 60 * 60 * 1000).toISOString();
   const [preferences, counts, recent, bookmarks] = await Promise.all([
@@ -149,7 +149,7 @@ export type CalendarDeepDive = {
   practiced: boolean;
 };
 
-/** 学習カレンダーに出す、直近のまとめの「今週の深掘り」。まとめや記事が無ければ null。 */
+/** 学習カレンダーに出す、直近のまとめの深掘り。まとめや記事が無ければ null。 */
 export async function latestDeepDive(env: NookEnv, today: string): Promise<CalendarDeepDive | null> {
   const appNames = viewerServiceNames(env);
   const day = await latestArticleDay(env.NOOK_BUCKET, appNames, today);

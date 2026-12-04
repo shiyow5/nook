@@ -49,7 +49,7 @@ export function renderSettingsHtml(
     </nav>
     <section class="settings-card" aria-labelledby="collectors-title">
       <h2 id="collectors-title">収集対象</h2>
-      <p class="settings-note">毎週月曜 6:17 の収集で動かすタブを選びます。止めたタブも、記事一覧の再取得のボタンからは動かせます。</p>
+      <p class="settings-note">毎朝 6:17 の収集で動かすタブを選びます。止めたタブも、記事一覧の再取得のボタンからは動かせます。</p>
       <div id="collector-list" class="collector-list"></div>
     </section>
     <section class="settings-card" aria-labelledby="feeds-title">
@@ -111,7 +111,7 @@ export function renderSettingsHtml(
       </div>
       <p id="preferences-error" class="settings-note is-error" role="alert" hidden></p>
     </section>
-    <p id="settings-empty" class="empty-state" hidden>まだ設定の初期値がありません。次の収集(毎週月曜 6:17、または手動の収集)が終わると編集できるようになります。</p>
+    <p id="settings-empty" class="empty-state" hidden>まだ設定の初期値がありません。次の収集(毎朝 6:17、または手動の収集)が終わると編集できるようになります。</p>
   </main>
   <div id="save-bar" class="save-bar" hidden>
     <span id="save-message" role="status" aria-live="polite"></span>

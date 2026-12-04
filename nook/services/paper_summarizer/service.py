@@ -34,6 +34,9 @@ class Config:
     arxiv_id_regex = r"\d{4}\.\d{5}"
     arxiv_ids_s3_key_format = "arxiv_ids-{date}.txt"
     summary_index_s3_key_format = "paper_summarizer/{date}.md"
+    # 要約に渡す本文の上限(字)。論文の全文は 10 万字を超えることもあり、費用の大半を占めていた。
+    # 冒頭(アブストラクト・導入・手法・結果)で要約に足りるので切る(#87)
+    max_body_chars = 30000
     llm_timeout_ms = 180000
 
 
@@ -60,7 +63,7 @@ class PaperIdRetriever:
         """
         Retrieve the papers curated by Hugging Face over the collection window.
 
-        週 1 回の収集なので、昨日から `window_days` 日前までの各日の Daily Papers を
+        昨日から `window_days` 日前まで(毎日の収集では昨日 1 日)の各日の Daily Papers を
         まとめる(#85)。同じ論文が複数の日に出たら upvotes の多い方を使う。
         一部の日が取れなくても続け、すべての日で失敗したときだけ例外を出す。
 
@@ -149,7 +152,9 @@ class PaperSummarizer:
         # upvotes の多い順に上位 N 本だけを要約する。要約できなかった分は次の論文で
         # 埋める(#85)。取得と要約は並行に行い、並びは upvotes の順のまま(#84)
         selected = take_top(
-            new_arxiv_ids, self._process_paper_safely, max_articles_per_tab()
+            new_arxiv_ids,
+            self._process_paper_safely,
+            max_articles_per_tab("paper_summarizer"),
         )
 
         # 要約できなかった論文は処理済みに入れず、次回また試す(#78)
@@ -203,7 +208,7 @@ class PaperSummarizer:
             title=info.title,
             abstract=info.summary,
             url=info.entry_id,
-            contents=extract_body_text(html),
+            contents=extract_body_text(html)[: Config.max_body_chars],
             image=first_figure_image(html, html_url),
         )
 
@@ -248,7 +253,7 @@ class PaperSummarizer:
 
     def _load_old_arxiv_ids(self) -> list[str]:
         arxiv_ids = []
-        # 前回の実行(週 1 回なら 7 日前)で要約した論文と重ならないよう、期間の 2 倍
+        # これまでの実行で要約した論文と重ならないよう、期間の 2 倍
         # (最低 7 日)さかのぼる
         for i in range(1, max(7, 2 * collect_window_days()) + 1):
             state_key = Config.arxiv_ids_s3_key_format.format(

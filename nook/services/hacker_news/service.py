@@ -161,7 +161,9 @@ class HackerNewsRetriever:
         # 期間内のスコアの高い順の候補から、上位 N 本を要約する。取れなかった投稿の分は
         # 次の候補で埋める。上限は要約の前に当てる(#85)。取得と要約は並行に行う(#84)
         ranked_ids = self._get_top_storie_ids()[: Config.hacker_news_num_top_stories]
-        selected = take_top(ranked_ids, self._build_story, max_articles_per_tab())
+        selected = take_top(
+            ranked_ids, self._build_story, max_articles_per_tab("hacker_news")
+        )
         return [story for _, story in selected]
 
     def _build_story(self, story_id: int) -> Story | None:
@@ -305,8 +307,8 @@ class HackerNewsRetriever:
     def _get_window_story_ids(self) -> list[int]:
         """HN の検索 API(Algolia)で、直近の期間に投稿されたスコア上位の ID を取る(#85)。
 
-        Firebase の topstories は「今」のトップしか返さないので、週 1 回の収集では
-        1 週間分を見られる検索 API を使う。スコアの高い順に並べ直して返す。
+        Firebase の topstories は「今」のトップしか返さないので、収集の期間の分を
+        日時で絞れる検索 API を使う。スコアの高い順に並べ直して返す。
         """
         since = int(window_start().timestamp())
         try:

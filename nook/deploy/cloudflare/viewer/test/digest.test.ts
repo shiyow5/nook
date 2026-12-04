@@ -203,7 +203,7 @@ describe("digest output parsers (#86)", () => {
   });
 });
 
-describe("weekly digest generation (#86)", () => {
+describe("digest generation (#86)", () => {
   it("builds the digest with one overview call and one call per tab, then reuses it", async () => {
     const fake = await buildDigest();
     const digest = (await readDigest(env.NOOK_BUCKET, DAY)) as Digest;
@@ -277,7 +277,7 @@ describe("weekly digest generation (#86)", () => {
     const fake = geminiDeps();
 
     const html = await (await handleRequest(request(`/?date=${DAY}`), testEnv(), fake.deps)).text();
-    expect(html).toContain("今週のまとめを作っています");
+    expect(html).toContain("今日のまとめを作っています");
     expect(homeState(html).digest_status).toBe("pending");
     await Promise.all(fake.background);
     const ready = await (await handleRequest(request(`/api/digest?date=${DAY}`), testEnv(), fake.deps)).json();
@@ -309,7 +309,7 @@ describe("home with a digest (#86)", () => {
 
     const html = await home(fake.deps);
 
-    expect(html).toContain('<h2 id="picks-title">今週の 3 本</h2>');
+    expect(html).toContain('<h2 id="picks-title">今日の 3 本</h2>');
     expect(html).toMatch(/<span class="pick-gist">一言 a\d<\/span>/);
     expect(html).toContain('<span class="why-label">なぜ読む</span>読む理由 a1');
     expect(html).toContain("約 1 分");
@@ -351,7 +351,7 @@ describe("home with a digest (#86)", () => {
       .run();
     const after = await home(fake.deps);
 
-    expect(before).toContain("今週の深掘り");
+    expect(before).toContain("今日の深掘り");
     expect(before).toContain(`article=${articleId}&amp;panel=practice`);
     expect(before).toContain("まだ取り組んでいません");
     expect(after).toContain("演習に取り組みました");
@@ -429,7 +429,7 @@ describe("reader preferences API (#86)", () => {
 
     expect(html).toContain('<section id="preferences"');
     expect(html).toContain("/static/preferences.js");
-    expect(html).toContain("毎週月曜 6:17");
+    expect(html).toContain("毎朝 6:17");
   });
 });
 
@@ -452,7 +452,7 @@ describe("detail screen and calendar with a digest (#86)", () => {
 
     const html = await (await handleRequest(request("/calendar"), testEnv(), fake.deps)).text();
 
-    expect(html).toContain("今週の深掘り");
+    expect(html).toContain("今日の深掘り");
     expect(html).toContain("仕組みを手で確かめられる");
     expect(html).toContain("panel=practice");
   });
@@ -505,7 +505,7 @@ describe("personalised picks (#86)", () => {
 });
 
 describe("story grouping prompt (#86)", () => {
-  it("sends titles, gists and tags, and asks for several topics including weekly trends", async () => {
+  it("sends titles, gists and tags, and asks for several topics including trends", async () => {
     const fake = await buildDigest();
     const prompt = fake
       .geminiCalls()

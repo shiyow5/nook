@@ -1,4 +1,4 @@
-// 週のまとめ(#86)。その日の全記事から「今週の 5 本」「同じ話題のまとめ」「今週の深掘り」と、
+// その日のまとめ(#86)。その日の全記事から「今日の 5 本」「話題のまとめ」「今日の深掘り」と、
 // 記事ごとの「一言でいうと」「なぜ大事か」「タグ」を Gemini で作り、R2 に保存する。
 // 呼び出しは 1 回の収集につき、全体を見る 1 回とタブごとの 1 回ずつ。作ったものは作り直さない。
 import { UpstreamError } from "./chat";
@@ -8,8 +8,8 @@ import { leadText } from "./home";
 import { matchesWord } from "./preferences";
 import { generateJson } from "./study";
 
-/** まとめの呼び名。収集を毎日に戻したら「今日」にする(収集を毎日に戻す Issue を参照)。 */
-export const DIGEST_PERIOD_LABEL = "今週";
+/** まとめの呼び名。収集は毎朝なので「今日」(週 1 回の収集のころは「今週」、#87)。 */
+export const DIGEST_PERIOD_LABEL = "今日";
 export const DIGEST_PICKS = 5;
 /** AI には多めに順位をつけさせ、1 つのタブから選ぶのは 2 本までにする(偏り防止)。 */
 const PICK_CANDIDATES = 10;
@@ -31,7 +31,7 @@ const CHARS_PER_MINUTE = 500;
 
 export type DigestNote = { gist: string; why: string; tags: string[] };
 export type DigestPick = { key: string; reason: string };
-/** event は同じ発表・出来事、trend は今週いくつもの記事が扱った流れ(#86)。 */
+/** event は同じ発表・出来事、trend はいくつもの記事が扱った流れ(#86)。 */
 export type StoryKind = "event" | "trend";
 export type DigestStory = { title: string; summary: string; keys: string[]; kind?: StoryKind };
 export type Digest = {
@@ -49,7 +49,7 @@ export type Digest = {
 export type DigestStatus = "ready" | "pending" | "unavailable";
 
 /**
- * 今週の 5 本を読み手に寄せるための材料(#86)。設定画面の興味のある語・隠す話題と、
+ * 5 本を読み手に寄せるための材料(#86)。設定画面の興味のある語・隠す話題と、
  * 最近開いた記事・ブックマークした記事。まとめを作った時点のものを使う(後から変えても作り直さない)。
  */
 export type ReaderContext = {
@@ -235,7 +235,7 @@ export function buildOverviewPrompt(items: OverviewItem[], reader: ReaderContext
 - picks: ${DIGEST_PERIOD_LABEL}読むべき記事を、読むべき順に ${PICK_CANDIDATES} 本。次の 3 つを合わせて判断してください
   1. 記事そのものの重要さ: 影響の大きさ、新しさ、実務への役立ち方
   2. 人気: 角かっこの後ろの「人気」(HN のポイント、GitHub のスター、票、タブ内の順位)。多くの人が注目した記事を重く見ます。人気の数字はタブによって桁が違うので、同じタブの中での高さで比べてください
-  3. 読者に合うか: 下の「読者の手がかり」の興味のある語や、最近開いた・ブックマークした記事に近い話題を優先します。ただし上位 ${DIGEST_PICKS} 本のうち少なくとも 2 本は、読者の興味の外でも今週知っておくべき重要な記事にして、視野が狭くならないようにしてください
+  3. 読者に合うか: 下の「読者の手がかり」の興味のある語や、最近開いた・ブックマークした記事に近い話題を優先します。ただし上位 ${DIGEST_PICKS} 本のうち少なくとも 2 本は、読者の興味の外でも${DIGEST_PERIOD_LABEL}知っておくべき重要な記事にして、視野が狭くならないようにしてください
   同じ話題から 2 本選ばないでください。${PICK_CANDIDATES} 本には、丸かっこの最初にある分類(国内・海外・論文)の記事を少なくとも 1 本ずつ入れ、上位 ${DIGEST_PICKS} 本にも各分類が入るように並べてください。丸かっこの中のタブ(News・HN・GitHub・Papers・arXiv など)もなるべく散らしてください。reason は「なぜ読むべきか」を 40 字以内で書いてください。読者の興味に合わせて選んだ記事はそのことが分かるように書きますが、興味のある語を挙げるのは、記事が実際にその語の話題を扱っているときだけにしてください
 - deep_dive: 演習やケーススタディで深く学ぶのに向いた記事を 1 本。仕組みや設計の判断が書かれていて、自分で手を動かして確かめられるものを選び、読者の興味に近いものを優先してください。reason は 60 字以内
 

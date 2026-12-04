@@ -387,3 +387,10 @@ def test_paper_summarizer_skips_papers_missing_from_arxiv(monkeypatch) -> None:
 
     assert stored["summaries"] == ["# 見つかる論文"]
     assert stored["ids"] == "2611.00002"
+
+
+def test_paper_body_sent_to_the_model_is_capped() -> None:
+    """論文の全文をそのまま渡さず、上限の字数で切る(#87、費用を抑えるため)。"""
+    from nook.services.paper_summarizer.service import Config
+
+    assert 10_000 <= Config.max_body_chars <= 40_000

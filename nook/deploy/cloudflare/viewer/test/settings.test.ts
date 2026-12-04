@@ -115,8 +115,8 @@ describe("settings API", () => {
     expect(html).toContain('<div id="rss-service" class="segment" role="tablist"');
     expect(html).toContain('<input id="feed-filter" type="search"');
     expect(html).toContain('<form id="feed-add" class="feed-add" hidden>');
-    expect(html).toContain("毎週月曜 6:17");
-    expect(html).not.toContain("毎朝");
+    expect(html).toContain("毎朝 6:17");
+    expect(html).not.toContain("毎週");
   });
 
   it("links to the settings page from the reading page", async () => {

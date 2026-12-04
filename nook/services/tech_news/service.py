@@ -102,7 +102,7 @@ class TechNews:
             service_name=self.SERVICE_NAME,
             backend=build_storage_backend(os.environ),
         )
-        # 週 1 回の収集なので、既定では直近 7 日の記事を対象にする(#85)
+        # 収集の期間(NOOK_COLLECT_WINDOW_DAYS、既定 1 日)の記事を対象にする(#85)
         self._threshold = window_start()
         rss_settings = self._rss_settings()
         if rss_settings is None:
@@ -138,7 +138,9 @@ class TechNews:
         # スコアのない RSS なので、フィードを順に回して新しい記事から 1 本ずつ選び、
         # 1 つのフィードでタブが埋まらないようにする。上限は要約の前に当てる(#85)
         ranked = round_robin(candidates_per_feed)
-        selected = take_top(ranked, self._process_entry, max_articles_per_tab())
+        selected = take_top(
+            ranked, self._process_entry, max_articles_per_tab(self.SERVICE_NAME)
+        )
         # 表示はフィードの順・各フィードの新しい順にまとめる
         selected.sort(key=lambda pair: ranked[pair[0]].sort_key)
         self._store_summaries([markdown for _, markdown in selected])
@@ -163,7 +165,7 @@ class TechNews:
                         f"Manual parsing found {len(entries)} entries for {feed_config.name}"
                     )
 
-            # 上限で切る前に新しい順にする(期間が 7 日に広がったので古い記事も入る)
+            # 上限で切る前に新しい順にする(期間を広げたときに古い記事が先に入らないように)
             entries = newest_first(entries)
             if len(entries) > self._max_entries_per_feed:
                 print(

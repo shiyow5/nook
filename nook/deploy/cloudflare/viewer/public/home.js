@@ -36,7 +36,7 @@ function cardMatches(card, word) {
 }
 
 // まとめの呼び名(今週 / 今日)。サーバーの DIGEST_PERIOD_LABEL を #home-state から受け取る
-let periodLabel = "今週";
+let periodLabel = "今日";
 
 function progressText(read, total) {
   return read >= total ? `${total} 本とも読みました。${periodLabel}はここまでで十分です` : `${total} 本中 ${read} 本を読みました`;
@@ -90,7 +90,7 @@ async function sendPreference(method, kind, word) {
   }
 }
 
-/** 今週の 5 本の「何本読んだか」を、隠した記事を除いて数え直す。 */
+/** 5 本の「何本読んだか」を、隠した記事を除いて数え直す。 */
 function updatePicksProgress() {
   const text = document.getElementById("picks-progress-text");
   const bar = document.getElementById("picks-progress-bar");

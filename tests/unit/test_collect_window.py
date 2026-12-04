@@ -23,23 +23,25 @@ from nook.services.storage import FilesystemStorageBackend
 
 @pytest.fixture(autouse=True)
 def _default_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(collect_window.WINDOW_DAYS_ENV, raising=False)
+    # 期間の扱い(複数日の記事の選び方)を確かめるため、週 1 回のころの 7 日に固定する。
+    # 既定値(毎日の収集で 1 日、#87)は test_window_and_cap_defaults で確かめる
+    monkeypatch.setenv(collect_window.WINDOW_DAYS_ENV, "7")
     monkeypatch.delenv(collect_window.MAX_ARTICLES_ENV, raising=False)
 
 
 # --- 設定 ---------------------------------------------------------------
 
 
-def test_window_and_cap_default_to_seven_days_and_fifteen_articles() -> None:
-    assert collect_window.collect_window_days({}) == 7
-    assert collect_window.max_articles_per_tab({}) == 15
+def test_window_and_cap_defaults() -> None:
+    assert collect_window.collect_window_days({}) == 1
+    assert collect_window.max_articles_per_tab(env={}) == 15
 
 
 def test_window_and_cap_read_env() -> None:
     env = {"NOOK_COLLECT_WINDOW_DAYS": "1", "NOOK_MAX_ARTICLES_PER_TAB": " 30 "}
 
     assert collect_window.collect_window_days(env) == 1
-    assert collect_window.max_articles_per_tab(env) == 30
+    assert collect_window.max_articles_per_tab(env=env) == 30
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "seven"])
@@ -47,13 +49,15 @@ def test_window_and_cap_reject_bad_values(raw: str) -> None:
     with pytest.raises(ValueError, match="NOOK_COLLECT_WINDOW_DAYS"):
         collect_window.collect_window_days({"NOOK_COLLECT_WINDOW_DAYS": raw})
     with pytest.raises(ValueError, match="NOOK_MAX_ARTICLES_PER_TAB"):
-        collect_window.max_articles_per_tab({"NOOK_MAX_ARTICLES_PER_TAB": raw})
+        collect_window.max_articles_per_tab(env={"NOOK_MAX_ARTICLES_PER_TAB": raw})
 
 
 def test_window_start_goes_back_by_the_window() -> None:
     now = datetime(2026, 11, 30, 6, 17)
 
-    assert collect_window.window_start(now, {}) == datetime(2026, 11, 23, 6, 17)
+    assert collect_window.window_start(
+        now, {"NOOK_COLLECT_WINDOW_DAYS": "7"}
+    ) == datetime(2026, 11, 23, 6, 17)
     assert collect_window.window_start(
         now, {"NOOK_COLLECT_WINDOW_DAYS": "1"}
     ) == datetime(2026, 11, 29, 6, 17)
@@ -62,8 +66,12 @@ def test_window_start_goes_back_by_the_window() -> None:
 def test_collect_yml_sets_the_window_and_cap_explicitly() -> None:
     workflow = Path(".github/workflows/collect.yml").read_text(encoding="utf-8")
 
-    assert 'NOOK_COLLECT_WINDOW_DAYS: "7"' in workflow
-    assert 'NOOK_MAX_ARTICLES_PER_TAB: "15"' in workflow
+    # 毎日の収集(#87): 期間 1 日、タブごとの本数、1 回の費用の上限を明示する
+    assert 'cron: "17 21 * * *"' in workflow
+    assert 'NOOK_COLLECT_WINDOW_DAYS: "1"' in workflow
+    assert 'NOOK_MAX_ARTICLES_PER_TAB: "3"' in workflow
+    assert 'NOOK_MAX_ARTICLES_JP_TECH_NEWS: "6"' in workflow
+    assert 'NOOK_RUN_BUDGET_USD: "0.08"' in workflow
 
 
 # --- 選び方の道具 ---------------------------------------------------------
@@ -731,3 +739,35 @@ def test_collector_storage_writes_markdown_under_the_collect_date(monkeypatch) -
     ).write_daily_markdown(["# a"])
 
     assert written == [date(2026, 11, 30)]
+
+
+def test_max_articles_can_be_set_per_tab() -> None:
+    """毎日の収集では、費用に合わせてタブごとに上限を変える(#87)。"""
+    from nook.services.collect_window import max_articles_per_tab
+
+    env = {"NOOK_MAX_ARTICLES_PER_TAB": "15", "NOOK_MAX_ARTICLES_JP_TECH_NEWS": "6"}
+
+    assert max_articles_per_tab("jp_tech_news", env) == 6
+    assert max_articles_per_tab("hacker_news", env) == 15
+    assert max_articles_per_tab(env=env) == 15
+    with pytest.raises(ValueError):
+        max_articles_per_tab("jp_tech_news", {"NOOK_MAX_ARTICLES_JP_TECH_NEWS": "0"})
+
+
+def test_every_collector_reads_its_own_limit() -> None:
+    """各 collector が自分のタブ名で上限を読んでいること(名前の付け忘れを防ぐ)。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "nook" / "services"
+    calls = {
+        path.parent.name: re.findall(
+            r"max_articles_per_tab\(([^)]*)\)", path.read_text()
+        )
+        for path in root.glob("*/service.py")
+    }
+    used = {name: args for name, args in calls.items() if args}
+
+    assert used, "max_articles_per_tab is not used"
+    for name, args in used.items():
+        assert all(arg.strip() for arg in args), f"{name} reads the shared limit only"

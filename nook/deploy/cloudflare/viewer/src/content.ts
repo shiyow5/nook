@@ -257,7 +257,7 @@ export function pageToState(page: ViewerPage, extra: { currentApp?: string | nul
   };
 }
 
-/** 日付の指定がないとき、記事を探しにいく日数(収集は週 1 回、#79)。 */
+/** 日付の指定がないとき、記事を探しにいく日数。朝の収集の前や収集が失敗した日に、空の画面ではなく前の日を出す(#79)。 */
 export const LATEST_DAY_LOOKBACK_DAYS = 14;
 
 /**

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { type AppDeps, handleRequest } from "../src/app";
 
-// 収集を週 1 回にしたので(#79)、日付の指定がないときは記事のある直近の日を開く
+// 日付の指定がないとき、今日の記事がまだなければ記事のある直近の日を開く(#79)
 const deps: AppDeps = {
   fetch: async () => new Response("not used", { status: 500 }),
   verifyAccess: async () => true,

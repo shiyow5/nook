@@ -1,6 +1,6 @@
 """収集する期間と、1 タブあたりの上限を 1 か所で決める(#85)。
 
-収集は週 1 回なので、既定では直近 7 日の記事からタブごとに上位 15 本を選ぶ。
+収集は毎朝で、既定では直近 1 日の記事からタブごとに上位の記事を選ぶ。本数はタブごとに変えられる(#87)。
 上限は LLM で要約する前に当て、費用が上限を超えないようにする。
 値は環境変数で変えられ、GitHub Actions では `collect.yml` で明示している。
 """
@@ -19,7 +19,7 @@ ResultT = TypeVar("ResultT")
 EntryT = TypeVar("EntryT", bound=Mapping[str, Any])
 
 WINDOW_DAYS_ENV = "NOOK_COLLECT_WINDOW_DAYS"
-DEFAULT_WINDOW_DAYS = 7
+DEFAULT_WINDOW_DAYS = 1
 MAX_ARTICLES_ENV = "NOOK_MAX_ARTICLES_PER_TAB"
 DEFAULT_MAX_ARTICLES = 15
 # 手動の収集で、保存する日付(収集日)を指定する(#96)。予定実行では空
@@ -42,17 +42,27 @@ def _positive_int(env: Mapping[str, str | None], name: str, default: int) -> int
 
 
 def collect_window_days(env: Mapping[str, str | None] | None = None) -> int:
-    """何日前までの記事を対象にするか(既定 7)。"""
+    """何日前までの記事を対象にするか(既定 1。週 1 回の収集のころは 7、#85)。"""
     return _positive_int(
         os.environ if env is None else env, WINDOW_DAYS_ENV, DEFAULT_WINDOW_DAYS
     )
 
 
-def max_articles_per_tab(env: Mapping[str, str | None] | None = None) -> int:
-    """1 タブ(1 collector)で要約する記事の上限(既定 15)。"""
-    return _positive_int(
-        os.environ if env is None else env, MAX_ARTICLES_ENV, DEFAULT_MAX_ARTICLES
-    )
+def max_articles_per_tab(
+    service: str | None = None, env: Mapping[str, str | None] | None = None
+) -> int:
+    """1 タブ(1 collector)で要約する記事の上限(既定 15)。
+
+    `NOOK_MAX_ARTICLES_<タブ名を大文字>`(例: NOOK_MAX_ARTICLES_JP_TECH_NEWS)があれば
+    そのタブだけその値にする。毎日の収集で費用を月 500 円程度に収めるため、
+    タブごとに本数を変えている(#87、collect.yml)。
+    """
+    resolved = os.environ if env is None else env
+    if service:
+        own = f"{MAX_ARTICLES_ENV.removesuffix('_PER_TAB')}_{service.upper()}"
+        if (resolved.get(own) or "").strip():
+            return _positive_int(resolved, own, DEFAULT_MAX_ARTICLES)
+    return _positive_int(resolved, MAX_ARTICLES_ENV, DEFAULT_MAX_ARTICLES)
 
 
 def collect_date(

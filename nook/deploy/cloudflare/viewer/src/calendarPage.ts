@@ -144,7 +144,7 @@ ${renderMenu({ tabs, page: "calendar", day: args.today, today: args.today })}
 `;
 }
 
-/** 今週の深掘り(#86)。取り組んだかどうかは、その記事の演習の記録から出す。 */
+/** 深掘り(#86)。取り組んだかどうかは、その記事の演習の記録から出す。 */
 function renderDeepDive(deep: CalendarDeepDive | null): string {
   if (!deep) {
     return "";
