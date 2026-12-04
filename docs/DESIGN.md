@@ -133,7 +133,7 @@ Nook は collector 群と viewer を `nook/services/` 配下のマイクロサ�
 ## Viewer 構成
 
 - template は `nook/services/viewer/templates/index.html` で nav / 初期本文 / TOC まで server-side render する。これにより `viewer.js` が走らないブラウザでも最低限の閲覧は成立する。
-- active service を開くと、その service の article section を `---` 区切りで分解して縦積み表示する。各 article section には独立した chat log / form を持つ。
+- active service を開くと、その service の article section を `---` 区切りで分解して縦積み表示する。各 article section には独立した chat log / form を持つ。`---` だけの行は区切りとしか読めないので、collector は保存の前に各記事の本文から `---` だけの行を除く(`collector_storage.py` の `drop_horizontal_rules`、#107)。LLM が要約の節の間に水平線を入れても、1 本の記事が分かれない。
 - 画面 state は server から JSON でも渡し、`nook/services/viewer/static/viewer.js` が hydrate 後の tab 切り替え、retry polling、article 単位 chat、weather refresh を担当する。
 - article 本文と TOC 用 heading は backend で HTML / anchor まで確定させ、browser 側はその server-render 済み payload をそのまま使う。TOC は active service 内の全 article heading をフラットに列挙する。retry polling は Markdown の存在ではなく `updated_at` の変化を見て完了判定し、backend は `previous_updated_at` と一致する stale record を返さない。
 - article chat は client が `article_id` と `date` を送り、backend が storage から該当 article markdown を再抽出して prompt を組む。`article_id` は article content fingerprint を種にした per-instance ID で、service/date ごとの state へ `canonical_markdown` とともに保存し、reload / retry 後も既存 article instance の ID を可能な限り維持する。
