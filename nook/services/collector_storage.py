@@ -13,6 +13,15 @@ SOURCE_STATE_SERVICE = "_sources"
 MAX_SOURCE_CHARS = 20_000
 
 
+def drop_horizontal_rules(section: str) -> str:
+    """記事 1 本の Markdown から `---` だけの行を除く(#107)。
+
+    画面は `---` だけの行を記事の区切りとして読むので、LLM が要約の節の間に
+    水平線を入れると 1 本の記事が複数に分かれてしまう。
+    """
+    return "\n".join(line for line in section.splitlines() if line.strip() != "---")
+
+
 def source_text_key(url: str) -> str:
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()[:32]}.txt"
 
@@ -37,7 +46,9 @@ class CollectorStorage:
         self.backend.write_markdown(
             service_name=self.service_name,
             day=target_day,
-            content=separator.join(sections),
+            content=separator.join(
+                drop_horizontal_rules(section) for section in sections
+            ),
         )
         return True
 
