@@ -2,11 +2,13 @@ import inspect
 import os
 import traceback
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 import requests
 from bs4 import BeautifulSoup
 
 from nook.services.collect_window import (
+    collect_date,
     collect_window_days,
     max_articles_per_tab,
     round_robin,
@@ -40,6 +42,9 @@ class Config:
     url_format = "https://github.com/trending/{language}?since={since}"
     summary_index_s3_key_format = "github_trending/{date}.md"
     readme_max_chars = 15000  # Added: Max characters for README content
+    # 載せたリポジトリの記録。次の日からは除く(#111)
+    shown_repositories_state_key_format = "repos-{date}.txt"
+    min_history_days = 7
 
     @classmethod
     def load_languages(cls) -> list[str]:
@@ -72,6 +77,8 @@ class GithubTrending:
         )
         self._languages = Config.load_languages()
         self._client = create_client()
+        self._day = collect_date(today=date.today())
+        self._shown_before = self._load_shown_repositories()
 
     def __call__(self) -> None:
         # 言語ごとのページの取得、README の取得と要約を上限つきで並行に行う。
@@ -81,7 +88,8 @@ class GithubTrending:
         )
         # ランキングの順位を、言語を順に回して 1 位、2 位…と並べ、上位 N 本だけを
         # 要約する。複数の言語に出るリポジトリは 1 つにまとめる(#85)
-        seen: set[str] = set()
+        # 前の日までに載せたものは飛ばし、ランキングの次で埋める(#111)
+        seen: set[str] = set(self._shown_before)
         ranked: list[tuple[int, int, Repository]] = []
         for language_index, rank, repository in round_robin(
             [
@@ -107,6 +115,40 @@ class GithubTrending:
             self._stylize_repository_info(repository) for _, repository in selected
         ]
         self._store_summaries(markdowns)
+        self._save_shown_repositories([repository.name for _, repository in selected])
+
+    def _load_shown_repositories(self) -> set[str]:
+        """過去の収集日に載せたリポジトリ。その日自身の記録は使わないので、作り直せる。
+
+        期間の 2 倍(最低 7 日)さかのぼる。読めなくても収集は続ける。
+        """
+        days = max(Config.min_history_days, 2 * collect_window_days())
+        shown: set[str] = set()
+        for offset in range(1, days + 1):
+            key = Config.shown_repositories_state_key_format.format(
+                date=(self._day - timedelta(days=offset)).isoformat()
+            )
+            try:
+                content = self._storage.read_state(key)
+            except Exception as error:  # 記録は補助なので収集は止めない
+                print(f"Failed to read shown repositories {key}: {error}")
+                continue
+            if content:
+                shown.update(
+                    line.strip() for line in content.splitlines() if line.strip()
+                )
+        return shown
+
+    def _save_shown_repositories(self, names: list[str]) -> None:
+        if not names:
+            return
+        key = Config.shown_repositories_state_key_format.format(
+            date=self._day.isoformat()
+        )
+        try:
+            self._storage.write_state(key, "\n".join(names))
+        except Exception as error:  # 記録は補助なので収集は止めない
+            print(f"Failed to store shown repositories {key}: {error}")
 
     def _repositories_for_language(self, language: str) -> list[Repository]:
         try:
@@ -313,7 +355,9 @@ class GithubTrending:
             return f"Error summarizing content: {e}"
 
     def _store_summaries(self, summaries: list[str]) -> None:
-        wrote = self._storage.write_daily_markdown(summaries, separator="\n---\n")
+        wrote = self._storage.write_daily_markdown(
+            summaries, day=self._day, separator="\n---\n"
+        )
         if wrote:
             print("Successfully stored GitHub Trending summaries.")
             return
