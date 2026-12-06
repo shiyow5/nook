@@ -86,6 +86,7 @@ Nook は collector 群と viewer を `nook/services/` 配下のマイクロサ�
   - Gemini の費用(#87): `nook/services/llm_budget.py` が、要約 1 回ごとの入力と出力のトークン数(pydantic-ai の `result.usage()`。Gemini の出力には thinking のトークンも含まれる)を collector ごとに足し、単価(`NOOK_LLM_PRICE_INPUT_PER_M` / `NOOK_LLM_PRICE_OUTPUT_PER_M`)から費用を見積もる。`LlmClient` は要約を呼ぶ前(キャッシュに無いときだけ)に `ensure_within_budget` で 1 回の収集の上限(`NOOK_RUN_BUDGET_USD`、collect.yml で 0.08 ドル)を確かめ、使い切っていたら `LlmBudgetExceeded` を出してその記事を飛ばす。collector ごとの範囲は `run_collectors` が `collector_scope` で付ける(contextvars なので `bounded_map` のスレッドにも引き継がれる)。実行の最後に `llm_usage` のログ(collector ごとの回数・トークン・ドル・円)を出し、Discord の通知に「要約 n 回・費用の見込み 約 m 円(上限 x 円)」と、上限で要約しなかった記事があればその旨を添える。論文の本文は先頭 3 万字までにした(以前は全文を渡していた。論文の全文は長いと 10 万字を超える)。
   - 収集日(#96): 手動実行(collect.yml の workflow_dispatch)では `date`(YYYY-MM-DD)を指定でき、環境変数 `NOOK_COLLECT_DATE` で collector に渡す。`collect_window.collect_date` がこの日を「今日」として返し、保存する Markdown の日付、論文の既読 ID の日付、期間の起点(その日の同じ時刻から 7 日)、通知の日付に使う。予定のタブが 1 つだけ失敗したとき、同じ週の分として作り直すためのもの。未来と 14 日より前は受け付けない。Markdown が増えると viewer の週のまとめは、足りないタブの一言要約と 5 本・話題を作り直す。
   - 既定でオフの collector(#94): `collector_settings.py` の `DISABLED_BY_DEFAULT`(いまは reddit_explorer)は、設定画面で明示的にオン(`enabled: true`)にしない限り予定実行(apply)で動かさない。設定が保存されていないときも同じ。`defaults.json` の `disabled_by_default` で設定画面にも伝え、画面は既定と違うものだけを保存する。手動実行(publish)と再取得は指定どおり動かす。Reddit は API がネットワーク単位で止められ(#77)、RSS も 2026-11-13 で終わったため。
+  - `github_trending` は載せたリポジトリを `repos-<収集日>.txt` に記録し、次の日からは期間の 2 倍(最低 7 日)さかのぼった記録にあるものを飛ばして、ランキングの次のもので埋める(#111)。Trending に数日残るリポジトリが毎日載らないようにするため。同じ収集日の記録は除外に使わないので、その日を作り直しても同じものが選べる。記録が読めなくても収集は続ける。
   - `reddit_explorer` は設定された subreddit 群から期間内の top の post を集約し、`upvotes` 降順の上位 `NOOK_MAX_ARTICLES_PER_TAB` 本を markdown 化する。
   - `tech_news` 系(tech_news / jp_tech_news)は記事ページの本文と RSS の本文(content か summary)を比べ、長い方を要約に使う。記事ページが Bot 確認のページを返すサイト(36Kr など、#9)でも、RSS に全文があれば要約できる。
 - `nook/services/jp_tech_news/service.py`
@@ -195,6 +196,8 @@ Nook は collector 群と viewer を `nook/services/` 配下のマイクロサ�
   - `started_at`
 - paper_summarizer state key:
   - `arxiv_ids-<YYYY-MM-DD>.txt`
+- github_trending state key:
+  - `repos-<YYYY-MM-DD>.txt`(載せたリポジトリ名を 1 行ずつ)
 
 ## 開発フロー設計
 

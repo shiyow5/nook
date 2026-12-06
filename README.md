@@ -65,7 +65,7 @@ flowchart LR
 | 国内 | 6 | Zenn、Qiita、note、はてなブックマーク IT、DevelopersIO |
 | News | 5 | 海外の AI・テック系メディア、OpenAI / AWS のブログ、日経系、ITmedia AI+ |
 | HN | 5 | Hacker News のスコア上位 |
-| GitHub | 3 | GitHub Trending(Python)の上位 |
+| GitHub | 3 | GitHub Trending(Python)の上位。過去 7 日に載せたものは飛ばす |
 | Papers | 3 | Hugging Face Daily Papers の upvotes 上位。本文を読んで要約する |
 | Feeds | 2 | Hugging Face、Google Research、DeepMind のブログ |
 | arXiv | 2 | cs.CL / cs.LG / cs.AI の新着から、指定した語に一致した論文 |
